@@ -1,12 +1,13 @@
+import os
 """Shared QEMU VGA/keyboard runner for shell integration tests."""
 import subprocess
 import time
 
 
 def run(disk, directory, commands, live_only=False, command_timeout=10, extra_disks=(), extra_args=(),
-        halts=False):
+        halts=False, memory='256M'):
     """halts: the last command stops the machine (a panic); returns its screen."""
-    args = ['qemu-system-i386', '-m', '256M', '-boot', 'd', '-drive', 'file=barnix.iso,media=cdrom,if=ide,index=3',
+    args = ['qemu-system-i386', '-m', memory, '-boot', 'd', '-drive', 'file=barnix.iso,media=cdrom,if=ide,index=3',
             '-display', 'none', '-serial', 'none', '-monitor', 'stdio', '-no-reboot']
     if disk is not None:
         args += ['-drive', f'file={disk},format=raw,if=ide']
@@ -73,26 +74,43 @@ def run(disk, directory, commands, live_only=False, command_timeout=10, extra_di
             text = screen()
         assert 'bssh>' in text, ('Shell did not start', text)
         send('cd /');send('clear')
-        for command, expected in commands:
+        for item in commands:
+            # An optional third item: keys pressed while the command runs (ctrl-c).
+            command, expected = item[0], item[1]
+            keys = item[2] if len(item) > 2 else ()
+            # An optional fourth item: the prompt that ends the command (None:
+            # only the expected text, for a program with its own prompt).
+            prompt = item[3] if len(item) > 3 else 'bssh>'
+
             for character in command:
-                key = {' ': 'spc', '.': 'dot', '/': 'slash', '-': 'minus',
+                key = {' ': 'spc', '.': 'dot', '/': 'slash', '-': 'minus', '_': 'shift-minus',
                        '|': 'shift-backslash', '<': 'shift-comma', '>': 'shift-dot',
                        "'": 'apostrophe', '"': 'shift-apostrophe', '\\': 'backslash',
-                       ';': 'semicolon', ':': 'shift-semicolon', '&': 'shift-7'}.get(character, character)
+                       ';': 'semicolon', ':': 'shift-semicolon', '&': 'shift-7', '$': 'shift-4',
+                       '(': 'shift-9', ')': 'shift-0', '*': 'shift-8', '+': 'shift-equal', '=': 'equal',
+                       ',': 'comma', '{': 'shift-bracket_left', '}': 'shift-bracket_right', '[': 'bracket_left', ']': 'bracket_right',
+                       '%': 'shift-5', '#': 'shift-3', '@': 'shift-2', '~': 'shift-grave_accent'}.get(character, character)
                 if character.isupper():
                     key = 'shift-' + character.lower()
                 monitor(f'sendkey {key} 1')
                 time.sleep(0.025)
             monitor('sendkey ret 1')
+            if keys:
+                time.sleep(2)
+                for key in keys:
+                    monitor(f'sendkey {key} 100')
+                    time.sleep(0.2)
             # ATA flushes and software-emulated Linux tasks can take longer
             # than a fixed one-second delay. Wait for this command's prompt.
             deadline = time.monotonic() + command_timeout
             while True:
                 text = screen()
-                marker = 'bssh> ' + command
+                marker = ('bssh> ' if prompt == 'bssh>' else '') + command
                 start = text.rfind(marker)
-                current = text[start:] if start >= 0 else text
-                if expected in current and text.rstrip().endswith('bssh>'):
+                current = text[start + len(marker):] if start >= 0 and prompt is None else text[start:] if start >= 0 else text
+                if expected in current and (prompt is None or text.rstrip().endswith(prompt)):
+                    if os.environ.get('SHELL_SHOW'):   # debugging: each command's screen
+                        print('---', command, '\n' + current.rstrip(), flush=True)
                     break
                 if halts and expected in text and 'System halted.' in text:
                     break

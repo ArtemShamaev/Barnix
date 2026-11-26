@@ -12,11 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SETUP = ROOT / 'Setup'
 BUILD = SETUP / 'build'
 PARTITION_LBA = 2048
-FS_SECTORS = 8192   # 4 MiB template; must match ROOT_SECTORS in wizard.c and ext2_import.inc
+FS_SECTORS = 10240  # 5 MiB template; must match ROOT_SECTORS in wizard.c and ext2_import.inc
 IMAGE_SIZE = (PARTITION_LBA + FS_SECTORS) * 512
 sys.path.insert(0, str(ROOT / 'scripts'))
 from install_apps import install
 from install_nova import install as install_nova
+from install_firmware import install as install_firmware
 from add_elf import complete_apps
 
 
@@ -136,6 +137,7 @@ def main():
                     '-N', '256', '-O', 'none,filetype', fs)
                 install(fs, selected[profile['id']])
                 install_nova(fs, ROOT / 'tools/nova/build/examples')
+                install_firmware(fs, only=('rtw8821c_fw.bin',))
                 debug(fs, 'mkdir /boot')
                 debug(fs, 'mkdir /boot/grub')
                 grub_config = temp / 'grub.cfg'

@@ -28,6 +28,35 @@ linux_restore_frame:
     iret
 .size linux_int80, . - linux_int80
 
+/* The timer while Linux programs run. Inside a system call (a wait that
+ * enables interrupts) it only ticks, through the kernel's own stub: system
+ * calls are never preempted. From ring 3 the process may be switched. */
+.global linux_timer
+.type linux_timer,@function
+linux_timer:
+    testb $3, 4(%esp)
+    jnz 1f
+    jmp *linux_timer_tick
+1:  push %ds
+    push %es
+    push %fs
+    push %gs
+    pusha
+    cld
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
+    movl %esp, %ebx
+    andl $-16, %esp
+    subl $12, %esp
+    pushl %ebx
+    call linux_task_timer
+    movl %ebx, %esp
+    jmp linux_restore_frame
+.size linux_timer, . - linux_timer
+
 /* User exceptions terminate the current process. Normalize the varying CPU
  * exception frames before scheduling another process (some have an error code). */
 .global linux_user_fault
@@ -36,20 +65,22 @@ linux_user_fault:
     pushl $0
 .global linux_user_fault_error
 linux_user_fault_error:
+    testb $3, 8(%esp)
+    jz kernel_fault
+    /* Every register as the program had it: a page made on first touch
+     * lets the program go on. The data segments are flat here too. */
+    popl linux_fault_error
+    push %ds
+    push %es
+    push %fs
+    push %gs
+    pusha
     cld
     movw $0x10, %ax
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %fs
     movw %ax, %gs
-    testb $3, 8(%esp)
-    jz kernel_fault
-    addl $4, %esp            /* discard normalized exception error code */
-    push %ds
-    push %es
-    push %fs
-    push %gs
-    pusha
     movl %esp, %ebx
     andl $-16, %esp
     subl $12, %esp
@@ -58,8 +89,24 @@ linux_user_fault_error:
     movl %ebx, %esp
     jmp linux_restore_frame
 .size linux_user_fault, . - linux_user_fault
+/* In the kernel: a system call touching a user page not made yet goes on
+ * (linux_kernel_fault_resolve), anything else is a kernel panic. */
 kernel_fault:
-    movl %esp, %eax          /* error code, eip, cs, eflags */
+    cld
+    pusha
+    movl %esp, %ebx
+    leal 32(%esp), %eax      /* error code, eip, cs, eflags */
+    andl $-16, %esp
+    subl $12, %esp
+    pushl %eax
+    call linux_kernel_fault_resolve
+    movl %ebx, %esp
+    testl %eax, %eax
+    jz 1f
+    popa
+    addl $4, %esp
+    iret
+1:  leal 32(%esp), %eax
     andl $-16, %esp
     subl $12, %esp
     pushl %eax
@@ -71,6 +118,8 @@ kernel_fault:
 .section .bss
 .global linux_fault_vector
 linux_fault_vector: .long 0
+.global linux_fault_error
+linux_fault_error: .long 0
 .section .text
 .macro FAULT_STUB n, target
 linux_fault_stub_\n:

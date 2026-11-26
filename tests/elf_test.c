@@ -49,7 +49,7 @@ int main(int argc, char **argv)
     for (unsigned int i = 0; i < h->phnum; i++)
         if (p[i].type == 1) p[i].vaddr += 0x07000000U;
     CHECK(elf_validate(modified, size, &plan) == NULL);
-    CHECK(!plan.legacy && plan.base == 0x08000000U && plan.stack_top == 0x08400000U);
+    CHECK(!plan.legacy && !plan.dynamic && plan.low_base == 0x08000000U && plan.low_top == 0x08400000U);
     /* Kernel aliases, cross-window images, and foreign ABI tags are rejected. */
     RESET(); h->ident[7] = 0; h->ident[8] = 0;
     p[0].vaddr = 0x01800000U; h->entry = p[0].vaddr; REJECT();

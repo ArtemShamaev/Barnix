@@ -1,12 +1,13 @@
 #include "usb_xhci.h"
 #include "barnix.h"
 #include "linux_memory.h"
+#include "memory.h"
 #include "mouse.h"
 #include "storage_pci.h"
 #include "usb_hid.h"
 #include "usb_time.h"
 #include <stdint.h>
-/* Polling xHCI HID and Bulk-Only Mass Storage host. DMA uses identity-mapped, statically allocated memory.
+/* Polling xHCI HID and Bulk-Only Mass Storage host. DMA uses identity-mapped memory.
  * All transfers have finite waits; an idle interrupt endpoint never blocks. */
 #define HC_COUNT 2
 #define SLOTS 16
@@ -41,8 +42,8 @@ typedef struct {
 } Device;
 typedef struct {
   uint64_t dcbaa[SLOTS + 1] __attribute__((aligned(64)));
-  uint64_t scratch_addresses[32] __attribute__((aligned(64)));
-  unsigned char scratch[32][4096] __attribute__((aligned(4096)));
+  uint64_t *scratch_addresses;
+  unsigned char *scratch;
   Ring commands __attribute__((aligned(64)));
   Trb events[EVENTS] __attribute__((aligned(4096)));
   uint32_t erst[4] __attribute__((aligned(64)));
@@ -60,6 +61,10 @@ static Host hosts[HC_COUNT];
 static Host *host;
 static int started, host_count, detected_count, routed_ports;
 static unsigned int host_ids[HC_COUNT];
+static const char *init_stage;
+typedef struct { unsigned int id, bar; const char *stage; } FailedHost;
+static FailedHost failed_hosts[4];
+static unsigned int failed_host_count;
 static unsigned char descriptor[4096] __attribute__((aligned(4096)));
 static unsigned char control_dma[4096] __attribute__((aligned(4096)));
 static unsigned char bulk_dma[4096] __attribute__((aligned(4096)));
@@ -644,13 +649,16 @@ static void scan_hub(unsigned int slot) {
   }
 }
 static int initialize(unsigned int base, unsigned int index) {
+  init_stage = "MMIO mapping";
   if (base > 0xffff0000U || linux_memory_map_mmio(base, 65536))
     return -1;
   volatile uint32_t *cap = (volatile uint32_t *)(uintptr_t)base;
   unsigned int caplength = cap[0] & 255, hcs = cap[1], hcc = cap[4],
                rt = cap[6] & ~31U, db = cap[5] & ~3U;
-  if (caplength < 32 || rt > 0xf000 || db > 0xf000)
+  if (caplength < 32 || rt > 0xf000 || db > 0xf000) {
+    init_stage = "invalid capability offsets";
     return -1;
+  }
   host = &hosts[index];
   memset(host, 0, sizeof(*host));
   host->index = index;
@@ -662,6 +670,7 @@ static int initialize(unsigned int base, unsigned int index) {
   host->doorbell = (volatile uint32_t *)(uintptr_t)(base + db);
   host->intr = (volatile uint32_t *)(uintptr_t)(base + rt + 0x20);
   unsigned int ext = hcc >> 16;
+  init_stage = "BIOS ownership or port protocol";
   for (unsigned int i = 0; ext && i < 64; i++) {
     if (ext > 16380)
       return -1;
@@ -687,23 +696,37 @@ static int initialize(unsigned int base, unsigned int index) {
     ext += (value >> 8) & 255;
   }
   host->op[0] &= ~1U;
+  init_stage = "halt timeout";
   for (int i = 0; i < 500 && !(host->op[1] & 1); i++)
     delay();
   if (!(host->op[1] & 1))
     return -1;
   host->op[0] = 2;
+  init_stage = "reset or page size";
   for (int i = 0; i < 1000 && ((host->op[0] & 2) || (host->op[1] & (1U << 11)));
        i++)
     delay();
   if ((host->op[0] & 2) || (host->op[1] & (1U << 11)) || !(host->op[2] & 1))
     return -1;
   unsigned int scratch = ((cap[2] >> 27) & 31) | ((cap[2] >> 16) & 0x3e0);
-  if (scratch > 32)
-    return -1;
-  for (unsigned int i = 0; i < scratch; i++)
-    host->scratch_addresses[i] = (uint32_t)(uintptr_t)host->scratch[i];
-  if (scratch)
+  if (scratch) {
+    /* HCSPARAMS2 can request up to 1023 pages. Both allocations are page
+     * aligned and identity mapped below 2 GiB by memory_kernel_alloc. */
+    init_stage = "scratchpad memory unavailable";
+    host->scratch_addresses = memory_kernel_alloc(scratch * sizeof(uint64_t));
+    if (!host->scratch_addresses) return -1;
+    host->scratch = memory_kernel_alloc(scratch * 4096U);
+    if (!host->scratch) {
+      memory_kernel_free(host->scratch_addresses, scratch * sizeof(uint64_t));
+      host->scratch_addresses = 0;
+      return -1;
+    }
+    memset(host->scratch_addresses, 0, scratch * sizeof(uint64_t));
+    memset(host->scratch, 0, scratch * 4096U);
+    for (unsigned int i = 0; i < scratch; i++)
+      host->scratch_addresses[i] = (uint32_t)(uintptr_t)(host->scratch + i * 4096U);
     host->dcbaa[0] = (uint32_t)(uintptr_t)host->scratch_addresses;
+  }
   ring_init(&host->commands);
   host->event_cycle = 1;
   host->erst[0] = (uint32_t)(uintptr_t)host->events;
@@ -717,11 +740,13 @@ static int initialize(unsigned int base, unsigned int index) {
   host->op[14] = (hcs & 255) > SLOTS ? SLOTS : (hcs & 255);
   barrier();
   host->op[0] = 1;
+  init_stage = "run timeout";
   for (int i = 0; i < 100 && (host->op[1] & 1); i++)
     delay();
   if (host->op[1] & 1)
     return -1;
   host->ready = 1;
+  init_stage = 0;
   if (hcc & (1U << 3)) {
     for (unsigned int p = 1; p <= host->ports; p++)
       if (!(port_status(p) & (1U << 9)))
@@ -744,14 +769,20 @@ static void start(void) {
           detected_count++;
           unsigned int bar =
               storage_pci_mmio_bar((b << 16) | (s << 11) | (f << 8), 0);
-          if (!bar)
+          if (!bar) {
+            if (failed_host_count < 4)
+              failed_hosts[failed_host_count++] = (FailedHost){
+                  pci(b, s, f, 0), 0, "BAR unavailable"};
             continue;
+          }
           pci_enable(b, s, f);
           if (!initialize(bar & ~15U, host_count)) {
             host_ids[host_count] = pci(b, s, f, 0);
             route_intel_ports(b, s, f);
             host_count++;
-          }
+          } else if (failed_host_count < 4)
+            failed_hosts[failed_host_count++] = (FailedHost){
+                pci(b, s, f, 0), bar & ~15U, init_stage};
         }
     }
 }
@@ -1029,6 +1060,17 @@ static void hex4(unsigned int value) {
 void usb_xhci_details(void) {
   start();
   static const char *const speeds[] = {"?", "full", "low", "high", "super", "super+", "super+", "super+"};
+  for (unsigned int i = 0; i < failed_host_count; i++) {
+    print(WHITE, "  xHCI "); hex4(failed_hosts[i].id & 0xffff);
+    print(WHITE, ":"); hex4(failed_hosts[i].id >> 16);
+    print(YELLOW, ", initialization failed: ");
+    print(YELLOW, failed_hosts[i].stage);
+    if (failed_hosts[i].bar) {
+      print(WHITE, " (BAR "); hex4(failed_hosts[i].bar >> 16);
+      hex4(failed_hosts[i].bar & 0xffff); print(WHITE, ")");
+    }
+    println(WHITE, "");
+  }
   for (int h = 0; h < host_count; h++) {
     host = &hosts[h];
     print(WHITE, "  xHCI ");

@@ -115,10 +115,64 @@ void console_window(void (*draw)(const unsigned short *cells, int cursor))
     window_draw = draw;
 }
 int console_windowed(void) { return window_draw != 0; }
+static void clear_framebuffer(void);
+/* True color straight into the framebuffer (the boot screen). The next
+ * console_present clears it all and draws every cell again. */
+static int drawn;
+static unsigned int native(unsigned int rgb)
+{
+    return ((rgb >> 16) & 255) << red_shift | ((rgb >> 8) & 255) << green_shift | (rgb & 255) << blue_shift;
+}
+static void span(unsigned int x, unsigned int y, unsigned int count, unsigned int value)
+{
+    unsigned char *at = (unsigned char *)(uintptr_t)(framebuffer + y * pitch + x * bytes_per_pixel);
+    if (bytes_per_pixel == 4) { volatile unsigned int *out = (volatile unsigned int *)at; while (count--) *out++ = value; }
+    else while (count--) { at[0] = value; at[1] = value >> 8; at[2] = value >> 16; at += 3; }
+}
+void console_fill(int x, int y, int w, int h, unsigned int rgb)
+{
+    if (!framebuffer) return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > (int)width) w = (int)width - x;
+    if (y + h > (int)height) h = (int)height - y;
+    drawn = 1;
+    for (int row = 0; row < h; row++) span(x, y + row, w > 0 ? w : 0, native(rgb));
+}
+void console_image(int x, int y, int w, int h, const unsigned int *argb, unsigned int background)
+{
+    if (!framebuffer || x < 0 || y < 0 || x + w > (int)width || y + h > (int)height) return;
+    drawn = 1;
+    for (int row = 0; row < h; row++)
+        for (int column = 0; column < w; column++) {
+            unsigned int p = argb[row * w + column], a = p >> 24, out = 0;
+            for (int shift = 0; shift < 24; shift += 8)
+                out |= ((((p >> shift) & 255) * a + ((background >> shift) & 255) * (255 - a)) / 255) << shift;
+            span(x + column, y + row, 1, native(out));
+        }
+}
+void console_text_rgb(int x, int y, const char *text, unsigned int rgb, unsigned int background, int scale)
+{
+    if (!framebuffer) return;
+    drawn = 1;
+    for (; *text; text++, x += 8 * scale) {
+        if (x < 0 || y < 0 || x + 8 * scale > (int)width || y + 16 * scale > (int)height) continue;
+        for (int row = 0; row < 16 * scale; row++) {
+            unsigned int bits = console_glyph_row((unsigned char)*text, row / scale);
+            for (int column = 0; column < 8; column++)
+                span(x + column * scale, y + row, scale, native(bits & (128U >> column) ? rgb : background));
+        }
+    }
+}
 void console_present(void)
 {
     if (window_draw) { window_draw(console_cells, visible ? cursor : -1); return; }
     if (!framebuffer || graphic_active) return;
+    if (drawn) {   /* after the boot screen: the cells and black borders again */
+        drawn = 0;
+        clear_framebuffer();
+        for (int i = 0; i < 2000; i++) previous[i] = 0xffff;
+    }
     int active = visible ? cursor : -1;
     for (unsigned int i = 0; i < 2000; i++) {
         unsigned int cell = console_cells[i];

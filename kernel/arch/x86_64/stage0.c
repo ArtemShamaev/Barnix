@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "multiboot.h"
 #include "cpu.h"
+#include "memory64.h"
 
 __attribute__((section(".multiboot"), used))
 const unsigned int multiboot_header[] = { 0x1BADB002, 0, -(0x1BADB002) };
@@ -32,7 +33,54 @@ static void hex(uint64_t value)
     text("0x");
     for (int shift = 60; shift >= 0; shift -= 4) put("0123456789abcdef"[(value >> shift) & 15]);
 }
+static void decimal(uint64_t value)
+{
+    char digits[21]; int n = 0;
+    do digits[n++] = (char)('0' + value % 10); while (value /= 10);
+    while (n) put(digits[--n]);
+}
 
+/* Stage 1b, memory: every page reachable through the direct map, a page
+ * above 4 GiB mapped into a second address space and read back. */
+static int check_page(uint64_t page, uint64_t space, uint64_t virt, uint64_t seed)
+{
+    volatile uint64_t *direct = phys_to_virt(page);
+    for (unsigned int i = 0; i < PAGE_SIZE / 8; i++) direct[i] = seed ^ i;
+    if (paging_map(space, virt, page, PAGE_SIZE, PTE_WRITE) || paging_lookup(space, virt) != page) return 1;
+    paging_switch(space);
+    volatile uint64_t *mapped = (volatile uint64_t *)(uintptr_t)virt;
+    int bad = 0;
+    for (unsigned int i = 0; i < PAGE_SIZE / 8; i++) bad |= mapped[i] != (seed ^ i);
+    mapped[7] = ~seed;
+    paging_switch(paging_kernel_space());
+    bad |= direct[7] != ~seed;
+    paging_unmap(space, virt, PAGE_SIZE);
+    bad |= paging_lookup(space, virt) != (uint64_t)-1;
+    return bad;
+}
+static void memory_stage(const MultibootInfo *info)
+{
+    if (memory64_init(info)) { text("memory: no usable memory map\n"); return; }
+    text("RAM: "); decimal(memory64_total_pages() * PAGE_SIZE >> 20);
+    text(" MiB usable, "); decimal(memory64_free_pages() * PAGE_SIZE >> 20);
+    text(" MiB free, highest "); hex(memory64_highest()); text("\n");
+    uint64_t space = paging_new_space(), before = memory64_free_pages();
+    uint64_t low = phys_alloc(), high = phys_alloc_above(4ULL << 30);
+    int bad = !space || !low || check_page(low, space, 0x0000700000000000ULL, 0x1234);
+    if (high) bad |= check_page(high, space, 0x0000700000200000ULL, 0xfedcba9876543210ULL);
+    /* Many pages: all different, all given back. */
+    static uint64_t pages[2048];
+    for (unsigned int i = 0; i < 2048; i++) {
+        pages[i] = phys_alloc();
+        bad |= !pages[i] || (i && pages[i] == pages[i - 1]);
+    }
+    for (unsigned int i = 0; i < 2048; i++) phys_free(pages[i]);
+    phys_free(low);
+    if (high) phys_free(high);
+    /* The test space keeps its page tables; only the data pages are back. */
+    bad |= before - memory64_free_pages() > 8;
+    text(bad ? "memory test: FAILED\n" : high ? "memory test above 4 GiB: OK\n" : "memory test: OK (no RAM above 4 GiB)\n");
+}
 
 static void vga_report(const char *report)
 {
@@ -68,6 +116,7 @@ void kernel_main(uint32_t magic, const MultibootInfo *info)
         }
         text("usable RAM: "); hex(total >> 20); text(" MiB\n");
     }
+    memory_stage(info);
     text("stage 0 done\n");
 
     /* Exception self-test: "fault=div|gp|pf|stack" on the GRUB command line. */

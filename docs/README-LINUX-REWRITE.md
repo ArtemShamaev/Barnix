@@ -1,35 +1,142 @@
 # Barnix Linux ABI
 
-Barnix keeps its own kernel and implements the Linux **i386** userspace ABI.
-The normal command launcher now accepts Linux ELF directly:
+Barnix keeps its own kernel and implements the Linux **i386** userspace ABI
+well enough to run ordinary programs of a Linux distribution unchanged:
+Debian 13 (trixie, i386) builds of bash, fish, Python 3.13, coreutils and
+util-linux run with their shared libraries. The launcher accepts Linux ELF
+directly (`./program`, or a name found in `/usr/bin`, `/bin`).
+
+## Installing Linux programs
+
+`brm` installs Debian programs with their libraries from BarnixRepo:
 
 ```text
-./linux-probe.elf argument
-/bin/echo hello
+sudo brm -Sy
+sudo brm -S fish        fish, fish-common, libc6, libpcre2... in order
+fish
 ```
 
-`linux /path/program [args]` remains available to explicitly require Linux ABI.
-Bash and ordinary dynamically linked distribution binaries are **not supported
-yet**.
+Any other Debian package comes straight from Debian:
+
+```text
+brm -Ss debian/editor          search Debian (its list is downloaded once)
+sudo brm -S debian/htop        htop and what it needs, checked by SHA-256
+sudo brm -R htop               as any package; brm -Syu updates them too
+```
+
+brm keeps Debian's list in `/etc/brm/debian`, unpacks `.deb` files itself
+(ar, `data.tar.xz` with xz-embedded, tar) and does what maintainer scripts
+would for Barnix: `/bin/sh` (dash), `/lib/ld-linux.so.2`, the CA bundle of
+`ca-certificates`. Barnix's own commands (`ls`, `cat`...) are kept.
+
+BarnixRepo's `linux/apps.txt` lists the programs offered; its build runs
+`scripts/debian_packages.py`, which resolves Depends/Pre-Depends, leaves out
+documentation and Barnix's own commands, and writes one `.bpz` per Debian
+package (symbolic links included). Libraries get the category `libs` and
+BarnStore does not list them. For a quick test without brm:
+
+```sh
+python3 scripts/debian_packages.py /tmp/root fish bash coreutils
+python3 tests/linux_run.py /tmp/root '/usr/bin/fish /script.fish' [--trace]
+```
+
+`--trace` (kernel command line `linux-trace`) prints every system call and
+its result to the debug console.
 
 ## Executable formats
 
-Static, little-endian ELF32 i386 `ET_EXEC` is supported. Ordinary Linux images
-use a 4 MiB process window, including programs linked near `0x08048000`.
-Large static programs can use the 256 MiB window at `0x80000000`, with an 8 MiB
-stack. The virtual addresses map to reserved physical RAM. ELF interpreters,
-PIE, ELF64 and images exceeding the window are rejected before loading.
+Static and dynamic ELF32 i386 `ET_EXEC` and `ET_DYN` (PIE) are loaded. A
+`PT_INTERP` loader (`/lib/ld-linux.so.2`, a link into `/usr/lib`) is read
+from the disk and started with the auxiliary vector glibc expects (`AT_PHDR`,
+`AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, `AT_HWCAP`, `AT_PLATFORM`, `AT_EXECFN`...).
+`#!` scripts run their interpreter (four levels deep at most). ELF64 is
+not supported yet.
 
-Linux programs use OSABI 0 (System V) or 3 (Linux), ABI version 0. Rebuilt legacy
-Barnix programs carry OSABI 255 (standalone) and ABI version 5, set by
-`scripts/mark_barnix_elf.py`. That explicit marker selects the old ring-0
-function-pointer ABI. The launcher never retries a failing Linux program as
-legacy code. **Old unmarked Barnix binaries must be rebuilt and reinstalled**;
-ELF metadata cannot reliably distinguish their entry convention from Linux.
+## Address space
 
-`make run-cd` uses the rebuilt live image. Existing ATA/USB images are preserved;
-with QEMU stopped, use `make install-apps` to update commands on the ATA image.
-This does not convert arbitrary old custom programs: rebuild those separately.
+Linux processes own the addresses from 2 GiB to 3 GiB: stack (8 MiB at the
+top), `mmap` areas (downwards), PIE programs and the `brk` heap (upwards).
+A program linked at a fixed address below 2 GiB (0x08048000) gets the
+4 MiB pieces its segments need; programs there must start at 32 MiB. Pages
+are made when first touched, so reservations cost nothing. `mmap` supports
+files (a private copy: writes to `MAP_SHARED` files are not written back),
+`MAP_FIXED`, `MAP_FIXED_NOREPLACE`, `mremap` and `mprotect` including
+`PROT_NONE`. `fork` copies memory; threads share it.
+
+## Processes, threads and signals
+
+Up to 64 threads per launch. `clone` covers fork, vfork (the parent waits
+for exec or exit), `posix_spawn` and pthreads (`CLONE_VM`, `CLONE_THREAD`,
+`CLONE_SETTLS`, `CLONE_CHILD_CLEARTID`); `futex` (wait, wake, requeue,
+wake_op, bitsets, timeouts) backs mutexes, condition variables and joins.
+Signals have handlers with the i386 frame layouts (`SA_SIGINFO`,
+`SA_RESTART`, `SA_ONSTACK`, `sigreturn`, `rt_sigreturn`), masks,
+`sigsuspend`, `kill`/`tkill`/`tgkill`, process groups and sessions. A
+system call that has to wait (pipes, terminal, `poll`, `select`, `futex`,
+`wait4`, `nanosleep`) gives the CPU to others; the timer preempts programs
+every 10 ms.
+
+## Files and the terminal
+
+ext2 symbolic links are followed everywhere; `lstat`, `readlink`, `symlink`
+and the `*at` calls with directory descriptors work. `/dev/null`,
+`/dev/zero`, `/dev/urandom`, `/dev/tty`, `/dev/stdin` (and `/dev/fd/N`)
+exist; `/etc/passwd` and `/etc/group` are made from Barnix's accounts when
+the disk has none. 64 descriptors per process, pipes, `eventfd`.
+
+The console is a Linux terminal (`TERM=linux`): termios modes, raw input
+(keys arrive as the bytes a Linux console sends), Ctrl+C as `SIGINT` to the
+foreground group, cursor and color sequences, and replies to the device
+attribute and cursor position queries. In canonical mode with echo, reads
+keep Barnix's own line editor (history, paste).
+
+## /proc
+
+`kernel/linux/linux_proc.c` makes `/proc` from the kernel's tables when a
+file is read: `meminfo`, `stat`, `uptime`, `loadavg`, `cpuinfo`, `version`,
+`mounts`, `sys/kernel/*` and friends, and for every process `/proc/PID`
+with `stat`, `statm`, `status`, `cmdline`, `comm`, `maps`, `exe`, `cwd`,
+`fd/`, `task/`. `/proc/self` and `/proc/thread-self` are links. `ps`, `top`,
+`free`, `uptime` and `pgrep` from Debian's procps work; CPU time is counted
+by the timer. Opening `/proc/self/fd/N` (or `/dev/stdin`) gives that
+descriptor again, so `cat /dev/stdin` reads a pipe.
+
+## Barnix commands from Linux programs
+
+A Linux process may `execve` a Barnix program (native ABI), as fish or
+bash do for `brm`, `devices` or `bnm`. The program runs at once while every
+Linux process waits; its memory arena (where Linux page tables live) is
+saved and put back around it. When standard output is the terminal it
+prints to the screen as usual; otherwise what it prints is collected (up
+to 1 MiB) and the process turns into a tiny program that writes it to its
+standard output and exits with the program's status, so `brm -Q | wc -l`,
+`set x (devices)` and `$status` behave as for any command. A piped
+program's "press a key" prompts go on by themselves. `sudo COMMAND` asks
+root's password and runs a Barnix command as root; Linux programs still run
+as root only from bssh. Barnix programs do not read a pipe on standard
+input.
+
+Shells and scripts call the file commands the Linux way, so Barnix's
+`mkdir` takes `-p` and several names, `rm` takes `-r` and `-f`, `rmdir`
+takes `-p`, and `mv` moves into another folder (several sources into a
+folder; the ext2 driver now moves files and folders between folders, which
+Linux `rename` uses too). `uname` is one of the Barnix Linux commands.
+
+## Network
+
+IPv4 sockets over Barnix's network stack: TCP clients (blocking and
+non-blocking `connect`, `send`/`recv`, `shutdown`, `poll`, `SO_ERROR`) and
+UDP (`bind`, `sendto`, `recvfrom`, `sendmmsg`), through the direct system
+calls and `socketcall`. glibc resolves names itself: `/etc/resolv.conf`
+names the DNS server DHCP gave, `/etc/hosts` has localhost. curl, git,
+OpenSSL (HTTPS with Debian's CA bundle) and Python's `urllib` work. The
+stack is polled by the timer and the idle loop. 16 TCP connections at once.
+
+## Not yet
+
+Listening sockets (servers), IPv6, AF_UNIX, x86_64 programs, write-back of
+shared file mappings, hard links, `/proc/net`, timers (`setitimer`,
+`timerfd`), `epoll`.
 
 ## Migrated commands
 

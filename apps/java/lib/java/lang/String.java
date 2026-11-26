@@ -190,12 +190,8 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     public boolean endsWith(String s) { return startsWith(s, value.length - s.value.length); }
 
     public int indexOf(int ch) { return indexOf(ch, 0); }
-    public int indexOf(int ch, int from) {
-        if (from < 0) from = 0;
-        if (ch >= 0x10000) return indexOf(new String(Character.toChars(ch), true), from);
-        for (int i = from; i < value.length; i++) if (value[i] == ch) return i;
-        return -1;
-    }
+    /* Native: Minecraft's font looks up every character in a long string. */
+    public native int indexOf(int ch, int from);
     public int lastIndexOf(int ch) { return lastIndexOf(ch, value.length - 1); }
     public int lastIndexOf(int ch, int from) {
         for (int i = Math.min(from, value.length - 1); i >= 0; i--) if (value[i] == ch) return i;

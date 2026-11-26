@@ -9,7 +9,7 @@ the manuals, GCC is a bundle made from live-ext2-gcc.img. Two users:
   bundles) into an image, so brm knows what the system came with;
 * BarnixRepo's tools/build.py calls build_repository() to publish them.
 
-A version is 0.3.YYYYMMDD.HHMM of the newest file (UTC), so an image and the
+A version is MAJOR.MINOR.YYYYMMDD.HHMM (include/abi/version.h) of the newest file (UTC), so an image and the
 repository built from the same files agree, and a rebuilt program is newer.
 
 Bundles (.bpz) are "BPZ1" and blocks of [u32 raw size][u32 packed size]
@@ -20,6 +20,7 @@ import hashlib
 import io
 import json
 import pathlib
+import re
 import shutil
 import struct
 import subprocess
@@ -28,7 +29,8 @@ import time
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BARNIX_VERSION = '0.3'
+# The system version, from include/abi/version.h.
+BARNIX_VERSION = re.search(r'BARNIX_VERSION "(\d+\.\d+)', (ROOT / 'include/abi/version.h').read_text()).group(1)
 BLOCK = 1 << 20
 GCC_TARGET = 'i686-pc-linux-gnu'
 GCC_VERSION = '16.2.0'
@@ -87,6 +89,7 @@ PROGRAMS = {
     'theme': ('desktop', 'Colors of the text screen', 'Цвета текстового экрана'),
     'touch': ('system', 'Make an empty file', 'Создать пустой файл'),
     'true': ('system', 'Exit with status 0', 'Завершиться с кодом 0'),
+    'uname': ('system', 'Show the system name', 'Показать имя системы'),
     'unmount': ('system', 'Detach a disk', 'Отключить диск'),
     'useradd': ('system', 'Add a user', 'Добавить пользователя'),
     'whoami': ('system', 'Show the current user', 'Показать текущего пользователя'),
@@ -94,7 +97,7 @@ PROGRAMS = {
 }
 ESSENTIAL = {'append', 'brm', 'cat', 'cd', 'chmod', 'clear', 'cp', 'echo', 'false', 'help', 'init', 'ls',
              'mkdir', 'mount', 'mv', 'pwd', 'rm', 'rmdir', 'stat', 'su', 'sudo', 'sync', 'touch', 'true',
-             'unmount', 'useradd', 'whoami', 'write'}
+             'uname', 'unmount', 'useradd', 'whoami', 'write'}
 GOUSE = ('desktop', 'Happy Gouse: windows, Gouse Web, IDE, BarnStore, games and manuals',
          'Весёлый Гусь: окна, Гусь.Веб, IDE, BarnStore, игры и справочник')
 EXAMPLES = ('devel', 'Example programs: hello, fileio, asciiart, fortune...',

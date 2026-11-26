@@ -249,6 +249,7 @@ int g_text_fit(BgxCanvas *c, int x, int y, int width, const char *s, unsigned in
 void g_text_center(BgxCanvas *c, int x, int y, int width, const char *s, unsigned int color);
 void g_icon(BgxCanvas *c, int x, int y, int icon, int size);
 void g_logo(BgxCanvas *c, int x, int y, int size);   /* 16, 48 or 128 */
+void g_barnix_logo(BgxCanvas *c, int x, int y, int size);   /* 16, 48 or 128 */
 int g_icon_named(const char *name);                   /* "notepad" -> ICON_NOTEPAD, -1 when unknown */
 void g_zone(GWindow *w, int id, int x, int y, int width, int height);
 void g_button(GWindow *w, BgxCanvas *c, int id, int x, int y, int width, int height, const char *label);

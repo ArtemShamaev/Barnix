@@ -105,6 +105,8 @@ static const char *row_text(void *context, int index, int *icon)
             g_ends_ci(item->name, ".wav") ? ICON_MEDIA : g_ends_ci(item->name, ".desktop") ? ICON_LINK :
             g_ends_ci(item->name, ".html") || g_ends_ci(item->name, ".htm") ? ICON_BROWSER : ICON_DOCUMENT;
     if ((g_equal(s->path, "/usr/bin") || g_equal(s->path, "/bin")) && item->kind != 4) *icon = ICON_PROGRAM;
+    /* The home's Desktop folder in the interface language; it keeps its name on disk. */
+    if (item->kind == 4 && g_equal(item->name, "Desktop") && g_equal(s->path, g_home())) return g_tr("Desktop");
     return item->name;
 }
 static void list_rect(GWindow *w, int *x, int *y, int *width, int *height)

@@ -89,3 +89,4 @@ tests/gl/
 /kernel64.elf
 /barnix64.iso
 /tests/fault_probe.elf
+wifi-debug.log

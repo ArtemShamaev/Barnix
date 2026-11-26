@@ -4,6 +4,13 @@ unsigned int getch(void);
 unsigned int keyboard_event(void);
 unsigned int keyboard_poll(void);
 void keyboard_sleep(unsigned int milliseconds);
+/* Reads the PS/2 port ahead (the bytes wait for the readers): 2 when
+ * Ctrl+Alt+Backspace was pressed, 1 for Ctrl+C (only with_ctrl_c, Linux
+ * programs), else 0. The combination is not passed on as a key. */
+int keyboard_interrupt(int with_ctrl_c);
+/* Ctrl+Alt+Backspace went by a normal read since the last call (a stuck
+ * program that still polls keys); cleared when a program starts. */
+int keyboard_take_stop(void);
 #define KEY_UP 0x100U
 #define KEY_DOWN 0x101U
 #define KEY_LEFT 0x102U

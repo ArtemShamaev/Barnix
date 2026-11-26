@@ -6,6 +6,10 @@
 extern int usb_mouse_poll(void) __attribute__((weak));
 extern int usb_xhci_poll(void) __attribute__((weak));
 extern int usb_xhci_poll_reports(void) __attribute__((weak));
+/* Timer interrupt (irq.c): idle until the next tick; absent in host tests. */
+extern int irq_timer_active(void) __attribute__((weak));
+extern unsigned int irq_ticks(void) __attribute__((weak));
+extern void irq_idle(void) __attribute__((weak));
 
 static unsigned int shifts, alts;
 static int caps, caps_down, extended, chord, russian, control;
@@ -333,6 +337,46 @@ static int keymouse_key(unsigned int code, int pressed)
     }
     return 0;
 }
+/* PS/2 bytes the timer took from the port while a Linux program computed
+ * (keyboard_interrupt): every reader gets them first, in order. */
+static unsigned char ahead_status[64], ahead_scan[64];
+static unsigned int ahead_head, ahead_tail;
+static int raw_control, raw_alt;   /* Ctrl, Alt held, as the bytes left the port */
+static int stop_requested;   /* Ctrl+Alt+Backspace read by a program's own key polling */
+int keyboard_take_stop(void) { int stop = stop_requested; stop_requested = 0; return stop; }
+static void watch(unsigned char status, unsigned char scan)
+{
+    if (status & 0x20) return;
+    if ((scan & 0x7f) == 0x1d) raw_control = !(scan & 0x80);
+    if ((scan & 0x7f) == 0x38) raw_alt = !(scan & 0x80);
+}
+static int ps2_byte(unsigned char *status, unsigned char *scan)
+{
+    if (ahead_head != ahead_tail) {
+        *status = ahead_status[ahead_head & 63]; *scan = ahead_scan[ahead_head++ & 63];
+        return 1;
+    }
+    unsigned char value = inb(0x64);
+    if (!(value & 1)) return 0;
+    *status = value; *scan = inb(0x60);
+    watch(*status, *scan);
+    return 1;
+}
+int keyboard_interrupt(int with_ctrl_c)
+{
+    int hit = 0;
+    while (ahead_tail - ahead_head < 64) {
+        unsigned char status = inb(0x64);
+        if (!(status & 1)) break;
+        unsigned char scan = inb(0x60);
+        watch(status, scan);
+        /* The C or Backspace of the combination is not passed on as a key. */
+        if (!(status & 0x20) && raw_control && raw_alt && scan == 0x0e) { hit = 2; continue; }
+        if (!(status & 0x20) && raw_control && with_ctrl_c && scan == 0x2e) { if (!hit) hit = 1; continue; }
+        ahead_status[ahead_tail & 63] = status; ahead_scan[ahead_tail++ & 63] = scan;
+    }
+    return hit;
+}
 /* Every PS/2 keyboard byte passes here, so press and release events are
  * queued no matter which API (getch, poll_key or key_event) read the port. */
 static BarnixKeyEvent key_queue[64];
@@ -353,6 +397,10 @@ static unsigned int keyboard_byte(unsigned char scan)
         key_held[code] = 1;
         return 0;
     }
+    if (code == 0x0e && !(scan & 0x80) && control && alts) {   /* Ctrl+Alt+Backspace */
+        stop_requested = 1;
+        return 0;
+    }
     if (keymouse_on && keymouse_key(code, !(scan & 0x80))) { key_held[code] = !(scan & 0x80); return 0; }
     int pressed = !(scan & 0x80), repeat = pressed && key_held[code];
     key_held[code] = pressed;
@@ -371,12 +419,9 @@ int keyboard_key_event(BarnixKeyEvent *event)
         /* Per-frame path for games: hot-plug handling stays in getch/poll_key. */
         if (usb_xhci_poll_reports) usb_xhci_poll_reports();
         if (usb_mouse_poll) usb_mouse_poll();
-        for (int i = 0; i < 32; i++) {
-            unsigned char status = inb(0x64);
-            if (!(status & 1)) break;
-            unsigned char scan = inb(0x60);
+        unsigned char status, scan;
+        for (int i = 0; i < 32 && ps2_byte(&status, &scan); i++)
             if (status & 0x20) mouse_feed(scan); else keyboard_byte(scan);
-        }
     }
     if (key_head == key_tail || !event) return 0;
     *event = key_queue[key_head++ & 63];
@@ -389,13 +434,12 @@ unsigned int keyboard_event(void)
         if (keymouse_tick()) return KEY_MOUSE;
         if(usb_xhci_poll && usb_xhci_poll())return KEY_MOUSE;
         if(usb_mouse_poll && usb_mouse_poll())return KEY_MOUSE;
-        unsigned char status = inb(0x64);
-        if (status & 1) {
-            unsigned char scan = inb(0x60);
+        unsigned char status, scan;
+        if (ps2_byte(&status, &scan)) {
             if (status & 0x20) { if(mouse_feed(scan))return KEY_MOUSE;continue; }
             unsigned int c = keyboard_byte(scan);
             if (c) return c;
-        }
+        } else if (irq_idle) irq_idle();   /* nothing to read: sleep until the next 1 ms tick */
     }
 }
 unsigned int keyboard_poll(void) {
@@ -404,9 +448,8 @@ unsigned int keyboard_poll(void) {
     if(usb_xhci_poll && usb_xhci_poll())return KEY_MOUSE;
         if(usb_mouse_poll && usb_mouse_poll())return KEY_MOUSE;
     for(int i=0;i<32;i++) {
-        unsigned char status=inb(0x64);
-        if(!(status&1))return 0;
-        unsigned char scan=inb(0x60);
+        unsigned char status,scan;
+        if(!ps2_byte(&status,&scan))return 0;
         if(status&0x20) { if(mouse_feed(scan))return KEY_MOUSE; }
         else { unsigned int key=keyboard_byte(scan);if(key)return key; }
     }
@@ -421,7 +464,10 @@ void keyboard_sleep(unsigned int milliseconds) {
     while(milliseconds) {
         if(audio_update)audio_update();
         unsigned int part=milliseconds>20?20:milliseconds;milliseconds-=part;
-        timer_delay_ms(part);
+        if (irq_timer_active && irq_timer_active()) {
+            unsigned int start = irq_ticks();
+            while (irq_ticks() - start <= part) irq_idle();   /* at least part ms */
+        } else timer_delay_ms(part);
     }
 }
 

@@ -8,8 +8,11 @@ static unsigned char packet[4];
 static unsigned int packet_index;
 static unsigned char ps2_id;
 static unsigned int ps2_packet_size=3;
-void mouse_reset(void) {ps2_mouse_state=(BarnixMouse){320,200,0,0,0};packet_index=0;ps2_id=0;ps2_packet_size=3;wheel_total=horizontal_total=motion_x=motion_y=0;for(int i=0;i<96;i++){source_present[i]=0;source_buttons[i]=0;}}
+static const char *ps2_status="not probed";
+void mouse_reset(void) {ps2_mouse_state=(BarnixMouse){320,200,0,0,0};packet_index=0;ps2_id=0;ps2_packet_size=3;ps2_status="not probed";wheel_total=horizontal_total=motion_x=motion_y=0;for(int i=0;i<96;i++){source_present[i]=0;source_buttons[i]=0;}}
 void mouse_get(BarnixMouse *out) {if(out)*out=ps2_mouse_state;}
+const char *mouse_ps2_status(void) {return ps2_status;}
+unsigned int mouse_ps2_id(void) {return ps2_id;}
 void mouse_ps2_set_id(unsigned char id) {ps2_id=id;ps2_packet_size=(id==3||id==4)?4:3;packet_index=0;}
 int mouse_feed(unsigned char byte) {
     if(!packet_index && !(byte&8))return 0;
@@ -95,13 +98,13 @@ static int mouse_device_id(void) {
 }
 void mouse_init(void) {
     mouse_reset();
-    if(controller(0xad))return; /* keyboard temporarily disabled during ACK exchange */
+    if(controller(0xad)) {ps2_status="i8042 controller did not respond";return;} /* keyboard temporarily disabled during ACK exchange */
     for(int i=0;i<96&&(mouse_in(0x64)&1);i++)mouse_in(0x60);
-    if(controller(0xa8)||controller(0x20))goto done;
-    int config=response(0);if(config<0)goto done;
+    if(controller(0xa8)||controller(0x20)) {ps2_status="auxiliary port unavailable";goto done;}
+    int config=response(0);if(config<0) {ps2_status="i8042 configuration timed out";goto done;}
     /* IRQ handlers are not installed: both ports use the shared polling path. */
-    if(controller(0x60)||send_data(config&~0x23))goto done;
-    if(mouse_command(0xf6))goto done;
+    if(controller(0x60)||send_data(config&~0x23)) {ps2_status="i8042 configuration failed";goto done;}
+    if(mouse_command(0xf6)) {ps2_status="no PS/2 mouse ACK";goto done;}
     if(!mouse_sample_rate(200)&&!mouse_sample_rate(100)&&!mouse_sample_rate(80)){
         int id=mouse_device_id();
         if(id==3||id==4)mouse_ps2_set_id((unsigned char)id);
@@ -109,8 +112,9 @@ void mouse_init(void) {
             id=mouse_device_id();if(id==4)mouse_ps2_set_id(4);
         }
     }
-    if(mouse_command(0xf4))goto done;
+    if(mouse_command(0xf4)) {ps2_status="PS/2 reporting could not start";goto done;}
     mouse_source(0,1,0,0,0,0,0);
+    ps2_status="ready";
 done:
     controller(0xae);
 }

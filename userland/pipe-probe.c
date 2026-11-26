@@ -74,13 +74,13 @@ static int basic(void)
     CHECK(CALL(read, p[0], received, 1) == 0);
     CHECK(CALL(close, p[0], 0, 0) == 0);
     /* Failure with just one free descriptor must not consume it. Both test
-     * runners set the descriptor limit to Barnix's current limit of 16. */
-    int held[12];
-    for (int i = 0; i < 12; i++) { held[i] = CALL(dup, 0, 0, 0); CHECK(held[i] == i + 3); }
+     * runners set the descriptor limit to Barnix's current limit of 64. */
+    int held[60];
+    for (int i = 0; i < 60; i++) { held[i] = CALL(dup, 0, 0, 0); CHECK(held[i] == i + 3); }
     p[0] = p[1] = -1;
     CHECK(CALL(pipe, p, 0, 0) == -24 && p[0] == -1 && p[1] == -1);
-    CHECK(CALL(dup, 0, 0, 0) == 15 && CALL(close, 15, 0, 0) == 0);
-    for (int i = 0; i < 12; i++) CHECK(CALL(close, held[i], 0, 0) == 0);
+    CHECK(CALL(dup, 0, 0, 0) == 63 && CALL(close, 63, 0, 0) == 0);
+    for (int i = 0; i < 60; i++) CHECK(CALL(close, held[i], 0, 0) == 0);
     for (int i = 0; i < 64; i++) { CHECK(CALL(pipe, p, 0, 0) == 0); CHECK(close_pair(p) == 0); }
     return 0;
 }

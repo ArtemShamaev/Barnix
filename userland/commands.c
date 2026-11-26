@@ -51,6 +51,32 @@ int main(int argc, const char *const *argv)
             if ((i > 1 && text(1, " ")) || text(1, argv[i])) return 1;
         return text(1, "\n") ? 1 : 0;
     }
+    if (equal(command, "uname")) {   /* -s by default; -a, -s -n -r -v -m -o */
+        char names[6][65];
+        if (CALL(uname, names, 0, 0) < 0) return fail("uname: operation failed");
+        static const char letters[] = "snrvmo";
+        int wanted[6] = {0, 0, 0, 0, 0, 0}, any = 0;
+        for (int i = 1; i < argc; i++) {
+            if (argv[i][0] != '-') return fail("usage: uname [-asnrvmo]");
+            for (const char *c = argv[i] + 1; *c; c++) {
+                if (*c == 'a') { for (int k = 0; k < 6; k++) wanted[k] = 1; any = 1; continue; }
+                if (*c == 'p' || *c == 'i') { wanted[4] = 1; any = 1; continue; }
+                int k = 0;
+                while (letters[k] && letters[k] != *c) k++;
+                if (!letters[k]) return fail("usage: uname [-asnrvmo]");
+                wanted[k] = 1; any = 1;
+            }
+        }
+        if (!any) wanted[0] = 1;
+        int first = 1;
+        for (int k = 0; k < 6; k++) {
+            if (!wanted[k]) continue;
+            if (!first && text(1, " ")) return 1;
+            if (text(1, k == 5 ? "GNU/Linux" : names[k])) return 1;
+            first = 0;
+        }
+        return text(1, "\n") ? 1 : 0;
+    }
     if (equal(command, "pwd")) {
         char cwd[4096];
         if (argc != 1) return fail("usage: pwd");

@@ -10,15 +10,19 @@
 #include "video_rgb.h"
 #include "memory.h"
 #include "smp.h"
+#include "irq.h"
 #include "audio.h"
 #include "storage_pci.h"
 #include "linux_limits.h"
 #include "net.h"
+#include "usb_xhci.h"
 #include "linux_idt.h"
 #include "linux_tss.h"
 #include "linux_exec.h"
-#include "usb_time.h"
+#include "linux_task.h"
 #include "fault.h"
+#include "version.h"
+#include "build/boot_logo.h"
 #ifdef BARNIX_SETUP
 #include "Setup/setup.h"
 #endif
@@ -49,6 +53,28 @@ static void boot_label(int x, int y, unsigned char color, const char *message)
     while (*message && x < 80 && y < 25)
         console_cells[y * 80 + x++] = ((unsigned short)color << 8) | (unsigned char)*message++;
 }
+/* On a framebuffer (UEFI): the Barnix mark, the version and a progress bar,
+ * drawn in true color; the shell's first frame replaces it. */
+static void boot_graphic(const char *service, unsigned int percent)
+{
+    static int painted;
+    enum { SKY = 0x10243b, MINT = 0x8ce8e3 };
+    unsigned int w, h;
+    if (console_display(&w, &h)) return;
+    int cx = (int)w / 2, top = (int)h / 2 - 150;
+    if (!painted) {
+        painted = 1;
+        console_fill(0, 0, w, h, SKY);
+        console_image(cx - BOOT_LOGO_SIZE / 2, top, BOOT_LOGO_SIZE, BOOT_LOGO_SIZE, boot_logo, SKY);
+        console_text_rgb(cx - 3 * 8 * 6 / 2, top + 150, "Barnix", 0xffffff, SKY, 3);
+        console_text_rgb(cx - (int)(sizeof(BARNIX_VERSION) - 1) * 4, top + 204, BARNIX_VERSION, 0x7bd7dc, SKY, 1);
+    }
+    console_fill(cx - 160, top + 244, 320, 4, 0x1d3d58);
+    console_fill(cx - 160, top + 244, 320 * (int)percent / 100, 4, MINT);
+    const char *text = service ? service : "Ready";
+    console_fill(cx - 200, top + 262, 400, 16, SKY);
+    console_text_rgb(cx - (int)strlen(text) * 4, top + 262, text, 0x9fb6c8, SKY, 1);
+}
 static void boot_draw(const char *service)
 {
 #ifdef BARNIX_EFI
@@ -62,12 +88,14 @@ static void boot_draw(const char *service)
     number[1] = '0' + (percent / 10) % 10;
     number[2] = '0' + percent % 10;
     number[3] = '%';
+    boot_step++;
+    if (console_graphics()) { boot_graphic(service, percent); return; }
     for (int y = 0; y < 25; y++) boot_fill(0, y, 80, 0x10, ' ');
     boot_fill(0, 0, 80, 0x30, ' ');
     boot_label(4, 0, 0x3f, "BARNIX");
     boot_label(64, 0, 0x3b, "SYSTEM START");
     boot_label(11, 4, 0x0b, "[ B ]");
-    boot_label(19, 4, 0x0f, "BARNIX OS");
+    boot_label(19, 4, 0x0f, "BARNIX " BARNIX_VERSION);
     boot_label(19, 5, 0x08, "Initializing your workspace");
     boot_fill(11, 7, 58, 0x18, ' ');
     boot_label(13, 7, 0x1f, "STARTUP SEQUENCE");
@@ -95,7 +123,6 @@ static void boot_draw(const char *service)
     boot_label(11, 22, 0x08, "Barnix is preparing devices and services");
     boot_label(11, 23, 0x08, "Starting the Barnix command environment");
     console_present();
-    boot_step++;
 }
 #ifdef BARNIX_EFI
 static void boot_pci_progress(unsigned int bus)
@@ -104,13 +131,6 @@ static void boot_pci_progress(unsigned int bus)
     boot_draw("PCI resource scan");
 }
 #endif
-static void boot_animate(const char *service, unsigned int frames)
-{
-    for (unsigned int frame = 0; frame < frames; frame++) {
-        boot_draw(service);
-        usb_delay_ms(35);
-    }
-}
 static void boot_complete(const char *service)
 {
     if (boot_service_count < 10) boot_services[boot_service_count++] = service;
@@ -164,7 +184,10 @@ static int select_boot_uuid(const char *text)
 void kernel_main(unsigned int magic, const MultibootInfo *info)
 {
     fault_init();   /* from here on a CPU exception shows a panic, not a reboot */
+    irq_pic_init();
     if (magic == MULTIBOOT_BOOT_MAGIC) memory_init(info);
+    linux_state_init();   /* the Linux ABI tables, before other kernel blocks */
+    if (memory_available() >= (128U << 20)) elf_linux_prepare();   /* Barnix commands from fish; little RAM: at first use */
 #ifdef BARNIX_EFI
     /* A framebuffer above 4 GiB (Intel laptops) is moved below it first. */
     static MultibootInfo lowered;
@@ -186,7 +209,7 @@ void kernel_main(unsigned int magic, const MultibootInfo *info)
 #ifndef BARNIX_EFI
     if (!console_graphics()) video_legacy_init();
 #endif
-    boot_animate("Preparing hardware", 4);
+    boot_draw("Preparing hardware");
 #ifdef BARNIX_EFI
     if (magic == MULTIBOOT_BOOT_MAGIC)
     {
@@ -202,7 +225,10 @@ void kernel_main(unsigned int magic, const MultibootInfo *info)
     {
         if (prepare_live(info) || disk_select("ram0") || fs_init())
             panic("Linux selftest requires a compatible ext2 module");
-        linux_abi_selftest(strstr((const char *)info->command_line, "linux-bigfile") != NULL,
+        extern int linux_trace;
+        linux_trace = strstr((const char *)info->command_line, "linux-trace") != NULL;
+        /* linux-run: programs as in the shell, with the timer (see below). */
+        if (!strstr((const char *)info->command_line, "linux-run")) linux_abi_selftest(strstr((const char *)info->command_line, "linux-bigfile") != NULL,
                            strstr((const char *)info->command_line, "linux-gcc") != NULL,
                            strstr((const char *)info->command_line, "linux-compile") != NULL,
                            strstr((const char *)info->command_line, "linux-libc") != NULL,
@@ -210,16 +236,26 @@ void kernel_main(unsigned int magic, const MultibootInfo *info)
     }
 #endif
     /* Linux task CPU state is installed only while linux_run is active. */
-    boot_animate("Video console", 6);
+    boot_draw("Video console");
     boot_complete("Video console");
-    boot_animate("Input devices", 2);
+    boot_draw("Input devices");
     mouse_init(); boot_complete("Input devices");
-    boot_animate("Processor cores", 2);
-    smp_init(); boot_complete("Processor cores");
-    boot_animate("Audio subsystem", 2);
+    boot_draw("Processor cores");
+    smp_init();
+    irq_init();   /* timer interrupt after the IDT and the extra cores; sti on this core only */
+    boot_complete("Processor cores");
+    boot_draw("Audio subsystem");
     audio_init(); boot_complete("Audio subsystem");
-    boot_animate("Network adapters", 2);
+    boot_draw("Network adapters");
     net_init(); boot_complete("Network adapters");
+#ifdef BARNIX_LINUX_SELFTEST
+    if (magic == MULTIBOOT_BOOT_MAGIC && info && (info->flags & MULTIBOOT_CMDLINE) && info->command_line &&
+        strstr((const char *)info->command_line, "linux-run")) linux_run_commands();
+#endif
+    /* Scratchpad DMA memory must be reserved before the first program takes
+     * the remaining arena. Some physical xHCI hosts request over 32 pages. */
+    boot_draw("USB controllers");
+    usb_xhci_controller_count(); boot_complete("USB controllers");
 
     if (magic != MULTIBOOT_BOOT_MAGIC || !info)
         panic(tr("Multiboot boot information missing"));
@@ -229,7 +265,7 @@ void kernel_main(unsigned int magic, const MultibootInfo *info)
     #ifdef BARNIX_SETUP
     live_only = 1;
     #endif
-    boot_animate("Live filesystem", 2);
+    boot_draw("Live filesystem");
     int have_live = prepare_live(info) == 0;
     if (have_live && !disk_select("ram0") && !fs_init()) elf_cache_recovery();
     boot_complete("Live filesystem");
@@ -246,7 +282,7 @@ void kernel_main(unsigned int magic, const MultibootInfo *info)
     }
 
     if (!have_live) elf_cache_recovery();
-    boot_animate("System services", 2);
+    boot_draw("System services");
     system_init();
     boot_complete("System services");
 

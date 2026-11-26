@@ -30,6 +30,7 @@ static void put16(u8 *p, unsigned int v) { p[0] = (u8)(v >> 8); p[1] = (u8)v; }
 
 static WifiHw hw;
 static int have_card, ready;
+static unsigned int card_pci_id;
 static char card[64], state_text[64];
 
 /* The network we are in */
@@ -39,6 +40,7 @@ static WifiAes tk, gtk[4];
 static unsigned int gtk_valid;
 static unsigned long long tx_pn, rx_pn, rx_gpn[4];
 static unsigned int sequence;
+static unsigned int counts[WIFI_COUNT_N];
 static u8 kck[16], kek[16], pmk[32];
 static unsigned long long replay;
 static u8 frame[2400], out[2400];
@@ -57,7 +59,7 @@ static const struct { unsigned int id; const char *name; } known[] = {
     {0x27258086, "Intel Wi-Fi 6E AX210"}, {0x24fd8086, "Intel Wireless 8265"}, {0x24f38086, "Intel Wireless 8260"},
     {0x095a8086, "Intel Wireless 7265"}, {0x08b18086, "Intel Wireless 7260"}, {0x9df08086, "Intel Wireless-AC 9560"},
     {0x003e168c, "Qualcomm Atheros QCA6174"}, {0x0042168c, "Qualcomm Atheros QCA9377"}, {0x002b168c, "Atheros AR9285"},
-    {0x0032168c, "Atheros AR9485"}, {0xc82110ec, "Realtek RTL8821CE"}, {0xb82210ec, "Realtek RTL8822BE"},
+    {0x0032168c, "Atheros AR9485"}, {0xb82110ec, "Realtek RTL8821CE"}, {0xc82110ec, "Realtek RTL8821CE"}, {0xb82210ec, "Realtek RTL8822BE"},
     {0xc82210ec, "Realtek RTL8822CE"}, {0x818810ec, "Realtek RTL8188EE"}, {0x43a014e4, "Broadcom BCM4360"},
     {0x43b114e4, "Broadcom BCM4352"}, {0x796114c3, "MediaTek MT7921"}, {0x060814c3, "MediaTek MT7921K"},
 };
@@ -66,6 +68,7 @@ int wifi_identify(unsigned int pci, unsigned int id)
     (void)pci;
     if (have_card) return 1;
     have_card = 1;
+    card_pci_id = id;
     text_copy(card, "Wi-Fi card ", sizeof(card));
     for (unsigned int i = 0; i < sizeof(known) / sizeof(known[0]); i++)
         if (known[i].id == id) text_copy(card, known[i].name, sizeof(card));
@@ -83,11 +86,15 @@ int wifi_identify(unsigned int pci, unsigned int id)
 void wifi_attach(const WifiHw *card_hw)
 {
     hw = *card_hw;
+    if (!have_card) card_pci_id = 0;   /* virtual radio; a real card keeps its id */
     have_card = ready = 1;
     text_copy(card, hw.name, sizeof(card));
     text_copy(state_text, "ready", sizeof(state_text));
 }
+void wifi_card_mac(const unsigned char mac[6]) { copy(hw.mac, mac, 6); }
+unsigned int wifi_count(int which) { return which >= 0 && which < WIFI_COUNT_N ? counts[which] : 0; }
 const char *wifi_adapter(void) { return have_card ? card : 0; }
+unsigned int wifi_pci_id(void) { return card_pci_id; }
 const char *wifi_status(void) { return state_text; }
 int wifi_ready(void) { return ready; }
 int wifi_connected(void) { return connected; }
@@ -123,6 +130,7 @@ static void parse_bss(const u8 *f, unsigned int length, int rssi, WifiBss *b)
         if (tag == 1 && n <= 16) { copy(b->rates, v, n); b->rates_length = (u8)n; }
         if (tag == 50 && n <= 16) { copy(b->ext_rates, v, n); b->ext_rates_length = (u8)n; }
         if (tag == 3 && n >= 1) b->channel = v[0];
+        if (tag == 61 && n >= 1 && !b->channel) b->channel = v[0];   /* HT operation: 5 GHz */
         if (tag == 221 && n >= 4 && v[0] == 0x00 && v[1] == 0x50 && v[2] == 0xf2 && v[3] == 1) wpa1 = 1;
         if (tag == 48 && n >= 8) {
             rsn = 1;
@@ -208,6 +216,17 @@ static int authenticate(void)
     }
     return BARNIX_NET_TIMEOUT;
 }
+/* A rates element body (length byte first) of the AP's rates that the card
+ * can use: all basic rates (bit 7) and the rest up to hw.max_rate.
+ * Returns the bytes written, length byte included. */
+static unsigned int offer_rates(u8 *out, const u8 *rates, unsigned int count)
+{
+    unsigned int n = 0;
+    for (unsigned int i = 0; i < count; i++)
+        if (!hw.max_rate || (rates[i] & 0x80) || (rates[i] & 0x7f) <= hw.max_rate) out[1 + n++] = rates[i];
+    out[0] = (u8)n;
+    return n + 1;
+}
 static int associate(unsigned int *aid)
 {
     static u8 request[128];
@@ -216,9 +235,13 @@ static int associate(unsigned int *aid)
     request[n++] = (u8)capability; request[n++] = (u8)(capability >> 8);
     request[n++] = 10; request[n++] = 0;   /* listen interval */
     request[n++] = 0; request[n++] = bss.ssid_length; copy(request + n, bss.ssid, bss.ssid_length); n += bss.ssid_length;
-    if (bss.rates_length) { request[n++] = 1; request[n++] = bss.rates_length; copy(request + n, bss.rates, bss.rates_length); n += bss.rates_length; }
+    if (bss.rates_length) { request[n++] = 1; n += offer_rates(request + n, bss.rates, bss.rates_length); }
     else { static const u8 basic[6] = {1, 4, 0x82, 0x84, 0x8b, 0x96}; copy(request + n, basic, 6); n += 6; }
-    if (bss.ext_rates_length) { request[n++] = 50; request[n++] = bss.ext_rates_length; copy(request + n, bss.ext_rates, bss.ext_rates_length); n += bss.ext_rates_length; }
+    if (bss.ext_rates_length) {
+        request[n++] = 50;
+        unsigned int added = offer_rates(request + n, bss.ext_rates, bss.ext_rates_length);
+        if (added > 1) n += added; else n--;   /* nothing left: no element */
+    }
     if (protected_link) { copy(request + n, rsn_ie, sizeof(rsn_ie)); n += sizeof(rsn_ie); }
     for (int attempt = 0; attempt < 3; attempt++) {
         if (send_management(0, bss.bssid, request, n)) continue;
@@ -334,6 +357,7 @@ static int send_data(const u8 *destination, unsigned int type, const u8 *payload
     ccmp[0] = (u8)pn; ccmp[1] = (u8)(pn >> 8); ccmp[2] = 0; ccmp[3] = 0x20;
     for (int i = 0; i < 4; i++) ccmp[4 + i] = (u8)(pn >> (16 + 8 * i));
     wifi_ccmp_encrypt(&tk, f, 24, pn, body, length, f + 32);
+    counts[WIFI_TX_ENCRYPTED]++;
     return hw.tx(f, 32 + length + 8);
 }
 /* One received data frame as Ethernet into ethernet (capacity bytes):
@@ -358,9 +382,13 @@ static int data_input(int length, u8 *ethernet, unsigned int capacity, u8 **eapo
         unsigned int id = body[3] >> 6;
         WifiAes *key = &tk;
         unsigned long long *last = &rx_pn;
-        if (group) { if (!(gtk_valid & 1u << id)) return 0; key = &gtk[id]; last = &rx_gpn[id]; }
-        if (pn <= *last && *last) return 0;   /* replay */
-        if (wifi_ccmp_decrypt(key, frame, header, pn, body + 8, size - 8, plain)) return 0;
+        if (group) { if (!(gtk_valid & 1u << id)) { counts[WIFI_RX_NO_GTK]++; return 0; } key = &gtk[id]; last = &rx_gpn[id]; }
+        if (pn <= *last && *last) { counts[WIFI_RX_REPLAY]++; return 0; }
+        if (wifi_ccmp_decrypt(key, frame, header, pn, body + 8, size - 8, plain)) {
+            counts[group ? WIFI_RX_GROUP_BAD : WIFI_RX_UNICAST_BAD]++;
+            return 0;
+        }
+        counts[group ? WIFI_RX_GROUP_OK : WIFI_RX_UNICAST_OK]++;
         *last = pn;
         body = plain; size -= 16;
     } else if (protected_link) {
@@ -374,6 +402,7 @@ static int data_input(int length, u8 *ethernet, unsigned int capacity, u8 **eapo
         return 0;
     }
     if (size - 8 + 14 > capacity) return 0;
+    counts[WIFI_RX_DELIVERED]++;
     copy(ethernet, frame + 4, 6);        /* destination */
     copy(ethernet + 6, frame + 16, 6);   /* source */
     put16(ethernet + 12, type);

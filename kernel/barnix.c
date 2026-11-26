@@ -1,5 +1,6 @@
 #include "barnix.h"
 #include "keyboard.h"
+#include "lang.h"
 #include "text.h"
 #include "console_video.h"
 #include "video_rgb.h"
@@ -64,6 +65,14 @@ void set_cursor(int x, int y) {
 
 /* Вывод символа */
 static void putchar(unsigned char c, int color) {
+    if (cursor_x >= VGA_WIDTH && c != '\n' && c != '\r') {   /* left past the edge by a Linux program */
+        cursor_x = 0;
+        if (++cursor_y >= VGA_HEIGHT) {
+            for (int i = 0; i < (VGA_HEIGHT - 1) * VGA_WIDTH; i++) vga_buffer[i] = vga_buffer[i + VGA_WIDTH];
+            for (int i = (VGA_HEIGHT - 1) * VGA_WIDTH; i < VGA_HEIGHT * VGA_WIDTH; i++) vga_buffer[i] = (MAKE_ATTR(WHITE) << 8) | ' ';
+            cursor_y = VGA_HEIGHT - 1;
+        }
+    }
     if (c == '\n') {
         cursor_x = 0;
         cursor_y++;
@@ -172,68 +181,240 @@ void print(int color, const char *str) {
     }
 }
 
-/* Output of Linux programs: text with the ANSI/VT100 sequences terminal
- * programs use (cursor position, clearing, colors, cursor on/off). A
+/* Output of Linux programs: a VT100/Linux-console subset (cursor motion,
+ * erasing, inserting, scrolling, colors, saved cursor), with the replies a
+ * terminal gives to queries sent back as input (console_ansi_reply). A
  * program that moves the cursor is a full-screen one (elf_nested_tui). */
 void elf_nested_tui(void);
+int console_ansi_cursor_keys;   /* DECCKM: arrows send ESC O x */
+int console_ansi_lf_cr = 1;     /* a newline also returns the carriage (ONLCR) */
+void (*console_ansi_reply)(const char *text, unsigned int length);
+static int ansi_top, ansi_bottom = VGA_HEIGHT - 1;   /* scrolling region */
+static void ansi_clear_cells(int from, int to)
+{
+    for (int k = from; k < to; k++) vga_buffer[k] = (console_attribute(WHITE) << 8) | ' ';
+}
+static void ansi_scroll_up(int top, int bottom, int count)
+{
+    for (; count > 0; count--) {
+        for (int k = top * VGA_WIDTH; k < bottom * VGA_WIDTH; k++) vga_buffer[k] = vga_buffer[k + VGA_WIDTH];
+        ansi_clear_cells(bottom * VGA_WIDTH, (bottom + 1) * VGA_WIDTH);
+    }
+}
+static void ansi_scroll_down(int top, int bottom, int count)
+{
+    for (; count > 0; count--) {
+        for (int k = (bottom + 1) * VGA_WIDTH - 1; k >= (top + 1) * VGA_WIDTH; k--) vga_buffer[k] = vga_buffer[k - VGA_WIDTH];
+        ansi_clear_cells(top * VGA_WIDTH, (top + 1) * VGA_WIDTH);
+    }
+}
+static void ansi_line_feed(void)
+{
+    if (cursor_y == ansi_bottom) ansi_scroll_up(ansi_top, ansi_bottom, 1);
+    else if (cursor_y < VGA_HEIGHT - 1) cursor_y++;
+}
+/* A printable glyph at the cursor; past the last column the cursor waits
+ * there and wraps before the next glyph (as terminals with "xenl" do). */
+static void ansi_glyph(unsigned char glyph)
+{
+    if (cursor_x >= VGA_WIDTH) { cursor_x = 0; ansi_line_feed(); }
+    vga_buffer[cursor_y * VGA_WIDTH + cursor_x] = (console_attribute(WHITE) << 8) | glyph;
+    cursor_x++;
+}
+static void ansi_reply(const char *text)
+{
+    if (console_ansi_reply) console_ansi_reply(text, (unsigned int)strlen(text));
+}
+static void ansi_number(char *out, int value)
+{
+    char digits[12]; int n = 0;
+    do { digits[n++] = (char)('0' + value % 10); value /= 10; } while (value);
+    while (n) *out++ = digits[--n];
+    *out = 0;
+}
+/* The nearest of the 16 console colors to a 256-color or RGB value. */
+static int ansi_color(int r, int g, int b)
+{
+    static const unsigned char palette[16][3] = {
+        {0,0,0},{0,0,170},{0,170,0},{0,170,170},{170,0,0},{170,0,170},{170,85,0},{170,170,170},
+        {85,85,85},{85,85,255},{85,255,85},{85,255,255},{255,85,85},{255,85,255},{255,255,85},{255,255,255}};
+    int best = 0, distance = 1 << 30;
+    for (int i = 0; i < 16; i++) {
+        int dr = r - palette[i][0], dg = g - palette[i][1], db = b - palette[i][2];
+        int d = dr * dr + dg * dg + db * db;
+        if (d < distance) { distance = d; best = i; }
+    }
+    return best;
+}
+static int ansi_color_256(int n)
+{
+    static const unsigned char vga16[16] = {0, 4, 2, 6, 1, 5, 3, 7, 8, 12, 10, 14, 9, 13, 11, 15};
+    if (n < 16) return vga16[n];
+    if (n >= 232) { int v = 8 + (n - 232) * 10; return ansi_color(v, v, v); }
+    n -= 16;
+    static const unsigned char level[6] = {0, 95, 135, 175, 215, 255};
+    return ansi_color(level[n / 36], level[n / 6 % 6], level[n % 6]);
+}
 void console_ansi_write(const char *data, unsigned int length)
 {
-    static int state, params[8], count, private_mode;
+    static int state, params[16], count, private_mode, saved_x, saved_y;
     static int bold, fg = -1, bg = -1, reverse;
+    static Utf8Decoder decoder;
     static const unsigned char vga[8] = {0, 4, 2, 6, 1, 5, 3, 7};
-    char text[129]; unsigned int used = 0;
-#define FLUSH() do { if (used) { text[used] = 0; print(WHITE, text); used = 0; } } while (0)
+    if (capture_buffer && !capture_paused) {   /* Gouse Prompt collects text: no screen to drive */
+        char text[129]; unsigned int used = 0;
+        for (unsigned int i = 0; i < length; i++) {
+            unsigned char c = (unsigned char)data[i];
+            if (state == 0 && c == 27) { state = 1; continue; }
+            if (state == 1) { state = c == '[' ? 2 : c == ']' ? 3 : 0; continue; }
+            if (state == 2) { if (c >= 0x40 && c <= 0x7e) state = 0; continue; }
+            if (state == 3) { if (c == 7) state = 0; else if (c == 27) state = 1; continue; }
+            text[used++] = (char)c;
+            if (used == 128) { text[used] = 0; print(WHITE, text); used = 0; }
+        }
+        if (used) { text[used] = 0; print(WHITE, text); }
+        return;
+    }
+    if (cursor_x > VGA_WIDTH) cursor_x = VGA_WIDTH;
     for (unsigned int i = 0; i < length; i++) {
         unsigned char c = (unsigned char)data[i];
         if (state == 0) {
-            if (c == 27) { FLUSH(); state = 1; continue; }
-            text[used++] = (char)c;
-            if (used == 128) FLUSH();
+            if (c == 27) { state = 1; continue; }
+            if (c == '\n' || c == 11 || c == 12) { if (console_ansi_lf_cr) cursor_x = 0; else if (cursor_x >= VGA_WIDTH) cursor_x = VGA_WIDTH - 1; ansi_line_feed(); continue; }
+            if (c == '\r') { cursor_x = 0; continue; }
+            if (c == '\b') { if (cursor_x >= VGA_WIDTH) cursor_x = VGA_WIDTH - 1; if (cursor_x > 0) cursor_x--; continue; }
+            if (c == '\t') { if (cursor_x < VGA_WIDTH) cursor_x = (cursor_x + 8) & ~7; if (cursor_x > VGA_WIDTH - 1) cursor_x = VGA_WIDTH - 1; continue; }
+            if (c < 32 || c == 127) continue;   /* BEL and other controls */
+            unsigned int codes[2];
+            int n = utf8_feed(&decoder, c, codes);
+            for (int k = 0; k < n; k++) ansi_glyph(text_glyph(codes[k]));
             continue;
         }
         if (state == 1) {
-            if (c == '[') { state = 2; count = 0; private_mode = 0; for (int k = 0; k < 8; k++) params[k] = -1; }
-            else state = 0;   /* ESC x: two-byte sequences are dropped */
+            state = 0;
+            if (c == '[') { state = 2; count = 0; private_mode = 0; for (int k = 0; k < 16; k++) params[k] = -1; }
+            else if (c == ']' || c == 'P' || c == '_' || c == '^') state = 3;   /* OSC, DCS, APC, PM: skipped */
+            else if (c == '(' || c == ')' || c == '#' || c == '%') state = 4;   /* charset: one more byte */
+            else if (c == '7') { saved_x = cursor_x; saved_y = cursor_y; }
+            else if (c == '8') { cursor_x = saved_x; cursor_y = saved_y; }
+            else if (c == 'M') { if (cursor_y == ansi_top) ansi_scroll_down(ansi_top, ansi_bottom, 1); else if (cursor_y > 0) cursor_y--; }
+            else if (c == 'D') ansi_line_feed();
+            else if (c == 'E') { cursor_x = 0; ansi_line_feed(); }
+            else if (c == 'c') { bold = reverse = 0; fg = bg = -1; ansi_attribute = -1; ansi_top = 0; ansi_bottom = VGA_HEIGHT - 1;
+                                 ansi_clear_cells(0, VGA_WIDTH * VGA_HEIGHT); cursor_x = cursor_y = 0; }
+            continue;   /* ESC = and ESC > (keypad modes) need nothing */
+        }
+        if (state == 3) {   /* string until BEL or ESC \ */
+            if (c == 7) state = 0;
+            else if (c == 27) state = 5;
             continue;
         }
+        if (state == 5) { state = c == '\\' ? 0 : 3; continue; }
+        if (state == 4) { state = 0; continue; }
         /* state 2: CSI parameters, then the final byte */
-        if (c == '?') { private_mode = 1; continue; }
-        if (c >= '0' && c <= '9') { if (!count) count = 1; if (params[count - 1] < 0) params[count - 1] = 0; params[count - 1] = params[count - 1] * 10 + (c - '0'); continue; }
-        if (c == ';') { if (!count) count = 1; if (count < 8) count++; continue; }
+        if (c == '?' || c == '>' || c == '=' || c == '<') { private_mode = c; continue; }
+        if (c >= '0' && c <= '9') { if (!count) count = 1; if (params[count - 1] < 0) params[count - 1] = 0; if (params[count - 1] < 10000) params[count - 1] = params[count - 1] * 10 + (c - '0'); continue; }
+        if (c == ';' || c == ':') { if (!count) count = 1; if (count < 16) count++; continue; }
+        if (c < 0x40 || c > 0x7e) continue;   /* intermediate bytes */
         state = 0;
-        int a = params[0] < 0 ? 1 : params[0], b = params[1] < 0 ? 1 : params[1];
+        /* Private sequences: modes (? h/l), queries (c); the rest (kitty
+         * keyboard ? u, > u, xterm > m, > q) are for other terminals. */
+        if (private_mode && c != 'h' && c != 'l' && c != 'c' && !(c == 'n' && private_mode == '?')) continue;
+        int a = params[0] < 1 ? 1 : params[0], b = params[1] < 1 ? 1 : params[1];
+        if (cursor_x >= VGA_WIDTH && c != 'm') cursor_x = VGA_WIDTH - 1;
         switch (c) {
         case 'H': case 'f':
             elf_nested_tui();
-            cursor_y = a - 1; cursor_x = b - 1;
-            if (cursor_y < 0) cursor_y = 0;
-            if (cursor_y >= VGA_HEIGHT) cursor_y = VGA_HEIGHT - 1;
-            if (cursor_x < 0) cursor_x = 0;
-            if (cursor_x >= VGA_WIDTH) cursor_x = VGA_WIDTH - 1;
-            set_cursor(cursor_x, cursor_y); break;
-        case 'A': cursor_y -= a; if (cursor_y < 0) cursor_y = 0; set_cursor(cursor_x, cursor_y); break;
-        case 'B': cursor_y += a; if (cursor_y >= VGA_HEIGHT) cursor_y = VGA_HEIGHT - 1; set_cursor(cursor_x, cursor_y); break;
-        case 'C': cursor_x += a; if (cursor_x >= VGA_WIDTH) cursor_x = VGA_WIDTH - 1; set_cursor(cursor_x, cursor_y); break;
-        case 'D': cursor_x -= a; if (cursor_x < 0) cursor_x = 0; set_cursor(cursor_x, cursor_y); break;
-        case 'J': {   /* 2: everything; 0: from the cursor */
+            cursor_y = a - 1; cursor_x = b - 1; break;
+        case 'A': cursor_y -= a; break;
+        case 'B': case 'e': cursor_y += a; break;
+        case 'C': case 'a': cursor_x += a; break;
+        case 'D': cursor_x -= a; break;
+        case 'E': cursor_y += a; cursor_x = 0; break;
+        case 'F': cursor_y -= a; cursor_x = 0; break;
+        case 'G': case '`': cursor_x = a - 1; break;
+        case 'd': cursor_y = a - 1; break;
+        case 's': saved_x = cursor_x; saved_y = cursor_y; break;
+        case 'u': cursor_x = saved_x; cursor_y = saved_y; break;
+        case 'J': {   /* 0: from the cursor, 1: up to it, 2/3: everything */
             elf_nested_tui();
-            int from = params[0] == 2 || params[0] == 3 ? 0 : cursor_y * VGA_WIDTH + cursor_x;
-            for (int k = from; k < VGA_WIDTH * VGA_HEIGHT; k++) vga_buffer[k] = (MAKE_ATTR(WHITE) << 8) | ' ';
-            if (params[0] == 2 || params[0] == 3) { cursor_x = cursor_y = 0; }
-            set_cursor(cursor_x, cursor_y); break;
+            int at = cursor_y * VGA_WIDTH + cursor_x, p0 = params[0] < 0 ? 0 : params[0];
+            if (p0 == 1) ansi_clear_cells(0, at + 1);
+            else ansi_clear_cells(p0 >= 2 ? 0 : at, VGA_WIDTH * VGA_HEIGHT);
+            break;
         }
         case 'K': {
-            int from = params[0] == 2 ? 0 : cursor_x, to = params[0] == 1 ? cursor_x + 1 : VGA_WIDTH;
-            for (int k = from; k < to; k++) vga_buffer[cursor_y * VGA_WIDTH + k] = (MAKE_ATTR(WHITE) << 8) | ' ';
-            console_present(); break;
+            int p0 = params[0] < 0 ? 0 : params[0];
+            int from = p0 >= 1 ? 0 : cursor_x, to = p0 == 1 ? cursor_x + 1 : VGA_WIDTH;
+            ansi_clear_cells(cursor_y * VGA_WIDTH + from, cursor_y * VGA_WIDTH + to);
+            break;
         }
+        case 'X': {
+            int to = cursor_x + a > VGA_WIDTH ? VGA_WIDTH : cursor_x + a;
+            ansi_clear_cells(cursor_y * VGA_WIDTH + cursor_x, cursor_y * VGA_WIDTH + to);
+            break;
+        }
+        case 'P': {   /* delete characters: the rest of the line moves left */
+            unsigned short *row = &vga_buffer[cursor_y * VGA_WIDTH];
+            if (a > VGA_WIDTH - cursor_x) a = VGA_WIDTH - cursor_x;
+            for (int k = cursor_x; k < VGA_WIDTH - a; k++) row[k] = row[k + a];
+            ansi_clear_cells(cursor_y * VGA_WIDTH + VGA_WIDTH - a, (cursor_y + 1) * VGA_WIDTH);
+            break;
+        }
+        case '@': {   /* insert blanks */
+            unsigned short *row = &vga_buffer[cursor_y * VGA_WIDTH];
+            if (a > VGA_WIDTH - cursor_x) a = VGA_WIDTH - cursor_x;
+            for (int k = VGA_WIDTH - 1; k >= cursor_x + a; k--) row[k] = row[k - a];
+            ansi_clear_cells(cursor_y * VGA_WIDTH + cursor_x, cursor_y * VGA_WIDTH + cursor_x + a);
+            break;
+        }
+        case 'L': if (cursor_y >= ansi_top && cursor_y <= ansi_bottom) ansi_scroll_down(cursor_y, ansi_bottom, a); break;
+        case 'M': if (cursor_y >= ansi_top && cursor_y <= ansi_bottom) ansi_scroll_up(cursor_y, ansi_bottom, a); break;
+        case 'S': ansi_scroll_up(ansi_top, ansi_bottom, a); break;
+        case 'T': ansi_scroll_down(ansi_top, ansi_bottom, a); break;
+        case 'r':
+            ansi_top = params[0] < 1 ? 0 : params[0] - 1;
+            ansi_bottom = params[1] < 1 ? VGA_HEIGHT - 1 : params[1] - 1;
+            if (ansi_bottom >= VGA_HEIGHT) ansi_bottom = VGA_HEIGHT - 1;
+            if (ansi_top >= ansi_bottom) { ansi_top = 0; ansi_bottom = VGA_HEIGHT - 1; }
+            cursor_x = cursor_y = 0;
+            break;
+        case 'n':   /* device status: 5 "ok", 6 the cursor position */
+            if (params[0] == 5) ansi_reply("\033[0n");
+            else if (params[0] == 6) {
+                char reply[24] = "\033[";
+                ansi_number(reply + 2, cursor_y + 1);
+                int n = (int)strlen(reply); reply[n++] = ';';
+                ansi_number(reply + n, (cursor_x >= VGA_WIDTH ? VGA_WIDTH - 1 : cursor_x) + 1);
+                n = (int)strlen(reply); reply[n++] = 'R'; reply[n] = 0;
+                ansi_reply(reply);
+            }
+            break;
+        case 'c':   /* device attributes: a VT102 / secondary: none */
+            if (private_mode == '>') ansi_reply("\033[>0;0;0c");
+            else if (!private_mode) ansi_reply("\033[?6c");
+            break;
         case 'h': case 'l':
-            if (private_mode && params[0] == 25) console_cursor_visible(c == 'h');
+            if (private_mode == '?')
+                for (int k = 0; k < (count ? count : 1); k++) {
+                    if (params[k] == 25) console_cursor_visible(c == 'h');
+                    if (params[k] == 1) console_ansi_cursor_keys = c == 'h';
+                }
             break;
         case 'm':
             if (!count) { count = 1; params[0] = 0; }
             for (int k = 0; k < count; k++) {
                 int v = params[k] < 0 ? 0 : params[k];
+                if ((v == 38 || v == 48) && k + 2 < count && params[k + 1] == 5) {
+                    int color = ansi_color_256(params[k + 2] < 0 ? 0 : params[k + 2] & 255);
+                    if (v == 38) fg = color; else bg = color & 7;
+                    k += 2; continue;
+                }
+                if ((v == 38 || v == 48) && k + 4 < count && params[k + 1] == 2) {
+                    int color = ansi_color(params[k + 2] & 255, params[k + 3] & 255, params[k + 4] & 255);
+                    if (v == 38) fg = color; else bg = color & 7;
+                    k += 4; continue;
+                }
                 if (v == 0) { bold = reverse = 0; fg = bg = -1; }
                 else if (v == 1) bold = 1;
                 else if (v == 22) bold = 0;
@@ -255,9 +436,13 @@ void console_ansi_write(const char *data, unsigned int length)
             }
             break;
         }
+        if (cursor_x < 0) cursor_x = 0;
+        if (cursor_x >= VGA_WIDTH) cursor_x = VGA_WIDTH - 1;
+        if (cursor_y < 0) cursor_y = 0;
+        if (cursor_y >= VGA_HEIGHT) cursor_y = VGA_HEIGHT - 1;
     }
-    FLUSH();
-#undef FLUSH
+    set_cursor(cursor_x >= VGA_WIDTH ? VGA_WIDTH - 1 : cursor_x, cursor_y);
+    console_present();
 }
 /* Back to the theme's colors (a program ended in the middle of a color). */
 void console_ansi_reset(void) { ansi_attribute = -1; }
@@ -347,6 +532,9 @@ char* strstr(const char *haystack, const char *needle) {
 /* ==================== ВВОД ==================== */
 
 /* Ввод строки с приглашением */
+/* A Linux program reading the terminal: Ctrl+C ends the line as an
+ * interrupt (input_interrupted) instead of copying it. */
+int input_interruptible, input_interrupted;
 void input(char *buffer, int max_length, const char *prompt) {
     print(WHITE, prompt);
     int start_x = cursor_x, start_y = cursor_y;
@@ -413,6 +601,11 @@ void input(char *buffer, int max_length, const char *prompt) {
             break;
         }
         
+        if (ch == 3 && input_interruptible) {
+            buffer[0] = 0;   /* linux_task_interrupt shows ^C */
+            input_interrupted = 1;
+            break;
+        }
         /* Ctrl+V pastes the clipboard's first line; Ctrl+C copies the
          * typed line, Ctrl+X cuts it. */
         if (ch == 22) {
@@ -865,13 +1058,14 @@ void banner(const char *title)
 
 void panic(const char *msg)
 {
+    __asm__ volatile("cli");   /* the timer interrupt must not run on a dying kernel */
     video_leave();   /* a program may have the screen in graphics mode */
     clear();
 
     banner("KERNEL PANIC");
 
     println(RED, msg);
-	println(RED, "Reboot your PC, please!");
+	println(RED, tr("Reboot your PC, please!"));
     println(WHITE, "");
 
     println(WHITE,

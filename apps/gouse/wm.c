@@ -22,9 +22,9 @@ const GTheme g_themes[] = {
 const int g_theme_count = sizeof(g_themes) / sizeof(g_themes[0]);
 const unsigned int g_desktop_colors[] = {0x2a8c8c, 0x3a6fb8, 0x2e7d4f, 0x5e45a8, 0x607080, 0x1e2430, 0xb34766, 0xb89a5e};
 const int g_desktop_color_count = sizeof(g_desktop_colors) / sizeof(g_desktop_colors[0]);
-const char *const g_pattern_names[] = {"None", "Dots", "Checks", "Bricks", "Stripes", "Gouse"};
-const int g_pattern_count = 6;
-GSettings g_settings = {0, 0, 5, 3, 1, 0, 4, 1, -1, 0, 0};
+const char *const g_pattern_names[] = {"None", "Dots", "Checks", "Bricks", "Stripes", "Gouse", "Barnix"};
+const int g_pattern_count = 7;
+GSettings g_settings = {0, 0, 6, 3, 1, 0, 4, 1, -1, 0, 0};
 GTheme g_theme;
 
 /* ---------------------------------------------------------------- state */
@@ -280,7 +280,7 @@ GWindow *g_open(const GApp *app, const char *argument)
     int n = order_count % 8;
     int rows = (g_screen_h - TASKBAR_H - 8) / 76, icon_columns = (icon_count() + (rows > 0 ? rows : 1) - 1) / (rows > 0 ? rows : 1);
     int left = 8 + icon_columns * 86 + BORDER + 6;   /* right of the desktop icons when there is room */
-    if (left + width + BORDER > g_screen_w) left = 48;
+    if (left + width + BORDER > g_screen_w) left = (g_screen_w - width) / 2;   /* centered */
     w->x = left + n * 26;
     w->y = 26 + n * 22 + TITLE_H + menu_height(w);
     if (w->x + w->w + BORDER > g_screen_w) w->x = g_screen_w - w->w - BORDER;
@@ -602,6 +602,8 @@ static int parse_shortcut(const char *file, Shortcut *sc)
             }
         }
     }
+    if (sc->icon == ICON_PROGRAM && g_equal(sc->exec, "/usr/bin/snake")) sc->icon = ICON_SNAKE;
+    if (sc->icon == ICON_PROGRAM && g_equal(sc->exec, "/usr/bin/glrunner")) sc->icon = ICON_GLRUNNER;
     return sc->type == SC_LINK ? (sc->url[0] ? 0 : -1) : sc->type == SC_DIRECTORY ? (sc->path[0] ? 0 : -1) : (sc->exec[0] ? 0 : -1);
 }
 static int write_entry(const char *file, const char *name, int type, const char *target)
@@ -618,8 +620,8 @@ static void default_shortcuts(const char *dir)
         {"web.desktop", "Barnix on the web", "Barnix в сети", "Link", "URL", "about:home", "browser"},
         {"programs.desktop", "Programs", "Программы", "Directory", "Path", "/usr/bin", "executive"},
         {"wikipedia.desktop", "Wikipedia", "Википедия", "Link", "URL", "https://ru.m.wikipedia.org/", "browser"},
-        {"snake.desktop", "Snake", "Змейка", "Application", "Exec", "/usr/bin/snake", "program"},
-        {"glrunner.desktop", "GL Runner", "GL Гонка", "Application", "Exec", "/usr/bin/glrunner", "program"},
+        {"snake.desktop", "Snake", "Змейка", "Application", "Exec", "/usr/bin/snake", "snake"},
+        {"glrunner.desktop", "GL Runner", "GL Гонка", "Application", "Exec", "/usr/bin/glrunner", "glrunner"},
     };
     for (unsigned int i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++) {
         char file[200], text[600];
@@ -790,6 +792,16 @@ static void build_background(void)
             case 2: if (((x >> 2) ^ (y >> 2)) & 1) c = dark; break;
             case 3: if (y % 12 == 0 || (x + (y / 12 % 2) * 12) % 24 == 0) c = dark; break;
             case 4: if ((x + y) % 16 < 3) c = light; break;
+            case 6: {
+                int glow = g_screen_w / 2 - x;
+                if (glow < 0) glow = -glow;
+                glow = glow < g_screen_w / 2 ? (g_screen_w / 2 - glow) * 22 / (g_screen_w / 2) : 0;
+                c = BGX_RGB(12 + y / 45 + glow / 4, 29 + y / 17 + glow, 54 + y / 20 + glow);
+                int ridge = g_screen_h * 3 / 4 + (x * 17 / (g_screen_w ? g_screen_w : 1));
+                if (y > ridge) c = BGX_RGB(15 + (y - ridge) / 12, 48 + (y - ridge) / 13, 67 + (y - ridge) / 15);
+                if (y < g_screen_h / 2 && ((x * 73 + y * 131) % 4193) < 2) c = 0x8ce8e3;
+                break;
+            }
             }
             background[y * g_screen_w + x] = c;
         }
@@ -799,7 +811,32 @@ static void build_background(void)
         g_logo(&bg, cx - 64, cy - 72, 128);
         bgx_text_shadow(&bg, cx - bgx_text_width("Happy Gouse", 2) / 2, cy + 64, "Happy Gouse", 0xffffff, 2);
     }
+    if (g_settings.pattern == 6) {
+        int cx = g_screen_w / 2 + 40, cy = (g_screen_h - TASKBAR_H) / 2 - 40;
+        g_barnix_logo(&bg, cx - 64, cy - 76, 128);
+        bgx_text_shadow(&bg, cx - bgx_text_width("BARNIX", 3) / 2, cy + 66, "BARNIX", 0xffffff, 3);
+        bgx_text_shadow(&bg, cx - bgx_text_width("Your system, your space", 1) / 2, cy + 130, "Your system, your space", 0xb9e4e8, 1);
+    }
     background_ready = 1;
+}
+/* A desktop label in at most two lines of 82 pixels, broken at a space
+ * (the second one ends with an ellipsis when it is still too long). */
+static int icon_label(const char *name, char lines[2][64])
+{
+    g_copy(lines[0], name, 64);
+    if ((bgx_text_width)(name, 1) <= 82) return 1;
+    int split = -1;
+    for (int i = 0; name[i] && i < 63; i++) {
+        if (name[i] != ' ') continue;
+        char head[64];
+        g_copy(head, name, i + 1);
+        if (split < 0 || (bgx_text_width)(head, 1) <= 82) split = i;
+        if ((bgx_text_width)(head, 1) > 82) break;
+    }
+    if (split < 0) return 1;
+    g_copy(lines[0], name, split + 1);
+    g_copy(lines[1], name + split + 1, 64);
+    return 2;
 }
 static void draw_desktop(void)
 {
@@ -812,14 +849,16 @@ static void draw_desktop(void)
         if (i == selected_icon) bgx_blend(&screen, x + 2, y, 82, 72, 0xffffff, 60);
         g_icon(&screen, x + 27, y + 4, app ? app->icon : sc->icon, 32);
         if (sc) g_icon(&screen, x + 26, y + 22, ICON_LINK, 16);   /* the shortcut arrow */
-        const char *name = app ? app->name : sc->name;
-        int w = app ? bgx_text_width(name, 1) : (bgx_text_width)(name, 1);
-        if (w > 82) w = 82;
-        int tx = x + 43 - w / 2;
-        if (i == selected_icon) bgx_fill(&screen, tx - 2, y + 40, w + 4, 18, g_theme.highlight);
-        BgxCanvas *c = &screen;
-        if (app) { g_text_fit(c, tx + 1, y + 42, 82, name, 0x000000); g_text_fit(c, tx, y + 41, 82, name, 0xffffff); }
-        else { g_text_fit_raw(c, tx + 1, y + 42, 82, name, 0x000000); g_text_fit_raw(c, tx, y + 41, 82, name, 0xffffff); }
+        char lines[2][64];
+        int count = icon_label(app ? g_tr(app->name) : sc->name, lines);
+        for (int k = 0; k < count; k++) {
+            int w = (bgx_text_width)(lines[k], 1), ty = y + 41 + k * 16;
+            if (w > 82) w = 82;
+            int tx = x + 43 - w / 2;
+            if (i == selected_icon) bgx_fill(&screen, tx - 2, ty - 1, w + 4, 18, g_theme.highlight);
+            g_text_fit_raw(&screen, tx + 1, ty + 1, 82, lines[k], 0x000000);
+            g_text_fit_raw(&screen, tx, ty, 82, lines[k], 0xffffff);
+        }
     }
 }
 
@@ -1450,6 +1489,7 @@ static void splash(void)
         bgx_fill(&screen, cx - 118, cy + 142, 236 * step / 24, 10, 0xffd84a);
         const char *note = step < 24 ? "Waking up the geese..." : "Honk!";
         bgx_text_shadow(&screen, cx - bgx_text_width(note, 1) / 2, cy + 162, note, 0xffffff, 1);
+        g_barnix_logo(&screen, g_screen_w - 64, g_screen_h - 67, 48);
         bgx_present(&screen);
         barnix->sleep_ms(45);
         g_sound_tick(45);

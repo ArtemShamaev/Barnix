@@ -34,6 +34,9 @@ typedef struct {
     void (*leave)(void);
     int (*tx)(const void *frame, unsigned int length);              /* 802.11 frame, no FCS */
     int (*rx)(void *frame, unsigned int capacity, int *rssi);        /* bytes, 0 when none */
+    /* Fastest rate the card handles, in 500 kbit/s units (0 = any): the
+     * association request offers only these and the AP's basic rates. */
+    unsigned char max_rate;
 } WifiHw;
 
 /* Card probes: 0 when the driver runs the card (fills hw). */
@@ -43,6 +46,7 @@ typedef int (*WifiProbe)(unsigned int pci, unsigned int id, WifiHw *hw, char *st
  * 1 when it is a Wi-Fi card Barnix knows (driven or not). */
 int wifi_identify(unsigned int pci, unsigned int id);
 const char *wifi_adapter(void);         /* card name, or 0 */
+unsigned int wifi_pci_id(void);         /* device:vendor pair, 0 for virtual radio */
 const char *wifi_status(void);          /* what the driver is doing or why it cannot */
 int wifi_ready(void);                   /* a driver runs the card */
 int wifi_scan(WifiBss *out, int max);   /* count, or a negative BARNIX_NET_* error */
@@ -54,6 +58,12 @@ const char *wifi_ssid(void);
 void wifi_disconnect(void);
 /* The card itself, for tests and drivers that start late. */
 void wifi_attach(const WifiHw *hw);
+/* A card that starts on first use reports its address when it knows it. */
+void wifi_card_mac(const unsigned char mac[6]);
+/* Counters of the encrypted link, for `devices`. */
+enum { WIFI_TX_ENCRYPTED, WIFI_RX_UNICAST_OK, WIFI_RX_UNICAST_BAD, WIFI_RX_GROUP_OK, WIFI_RX_GROUP_BAD,
+       WIFI_RX_NO_GTK, WIFI_RX_REPLAY, WIFI_RX_DELIVERED, WIFI_COUNT_N };
+unsigned int wifi_count(int which);
 
 /* Platform: milliseconds (net.c). */
 unsigned int net_ms(void);

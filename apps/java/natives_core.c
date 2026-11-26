@@ -480,6 +480,37 @@ N(throwable_trace)
 
 /* ---- java.lang.String ---- */
 N(string_intern) { a[0].l = intern_string(t, a[0].l); }
+/* indexOf(int ch, int from): the char[] value searched in C. */
+N(string_index_of)
+{
+    static Class *cached; static uint32_t value_offset;
+    Object *s = a[0].l;
+    if (s->cls != cached) { value_offset = field_offset(s->cls, "value"); cached = s->cls; }
+    Array *v = FIELD(s, value_offset, Array *);
+    const uint16_t *c = ADATA(v, uint16_t);
+    jint ch = a[1].i, from = a[2].i < 0 ? 0 : a[2].i, n = v->length;
+    (void)t;
+    if ((uint32_t)ch < 0x10000) {
+        for (jint i = from; i < n; i++) if (c[i] == ch) { a[0].i = i; return; }
+    } else if ((uint32_t)ch <= 0x10ffff) {   /* a surrogate pair */
+        uint16_t high = (uint16_t)(0xd800 + ((ch - 0x10000) >> 10)), low = (uint16_t)(0xdc00 + (ch & 0x3ff));
+        for (jint i = from; i + 1 < n; i++) if (c[i] == high && c[i + 1] == low) { a[0].i = i; return; }
+    }
+    a[0].i = -1;
+}
+
+/* ---- java.util.Random ---- */
+/* next(int bits): the 48-bit linear congruential step of the JDK. */
+N(random_next)
+{
+    static Class *cached; static uint32_t seed_offset;
+    Object *r = a[0].l;
+    if (r->cls != cached) { seed_offset = field_offset(r->cls, "seed"); cached = r->cls; }
+    jlong *seed = &FIELD(r, seed_offset, jlong);
+    *seed = (jlong)(((uint64_t)*seed * 0x5DEECE66DULL + 0xBULL) & ((1ULL << 48) - 1));
+    a[0].i = (jint)((uint64_t)*seed >> (48 - a[1].i));
+    (void)t;
+}
 
 /* ---- numbers ---- */
 N(float_to_bits) { (void)t; (void)a; }
@@ -678,6 +709,8 @@ const NativeEntry natives_core[] = {
     {"java/lang/Throwable", "fillInStackTrace0", "()V", throwable_fill},
     {"java/lang/Throwable", "getStackTrace0", "()[Ljava/lang/StackTraceElement;", throwable_trace},
     {"java/lang/String", "intern", "()Ljava/lang/String;", string_intern},
+    {"java/lang/String", "indexOf", "(II)I", string_index_of},
+    {"java/util/Random", "next", "(I)I", random_next},
     {"java/lang/Float", "floatToRawIntBits", "(F)I", float_to_bits},
     {"java/lang/Float", "intBitsToFloat", "(I)F", bits_to_float},
     {"java/lang/Double", "doubleToRawLongBits", "(D)J", double_to_bits},

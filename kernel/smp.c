@@ -5,6 +5,7 @@
 #include "barnix.h"
 #include "usb_time.h"
 #include "fault.h"
+#include "irq.h"
 
 #define SMP_MAX 16
 #define STACK_BYTES 16384U
@@ -183,6 +184,12 @@ void smp_init(void)
     }
 }
 
+int smp_lapic(volatile unsigned int **mmio)
+{
+    if (mmio) *mmio = lapic;
+    return x2apic ? 2 : lapic ? 1 : 0;
+}
+
 unsigned int smp_cpus(void) { return started + 1; }
 
 int smp_on_extra_core(unsigned int esp)
@@ -190,11 +197,15 @@ int smp_on_extra_core(unsigned int esp)
     return stacks_base && esp >= stacks_base && esp - stacks_base < SMP_MAX * STACK_BYTES;
 }
 
+static volatile int parallel_busy;
+int smp_parallel_busy(void) { return parallel_busy; }
 void smp_parallel(void (*fn)(void *, unsigned int), void *argument, unsigned int count)
 {
     if (!fn || !count) return;
+    parallel_busy = 1;
     if (!started || count == 1 || count > 0x8000) {
         for (unsigned int i = 0; i < count; i++) fn(argument, i);
+        parallel_busy = 0;
         return;
     }
     unsigned int tag = (generation + 1) & 0xffff;
@@ -206,5 +217,14 @@ void smp_parallel(void (*fn)(void *, unsigned int), void *argument, unsigned int
     for (unsigned int i = 0; i < SMP_MAX; i++) if (sleeping[i]) wake = 1;
     if (wake) ipi_others(0x0400);         /* NMI */
     run_jobs(tag);
-    while (done < count) { fault_check_extra_cores(); __asm__ volatile("pause"); }
+    unsigned int wait_start = irq_ticks();
+    while (done < count) {
+        fault_check_extra_cores();
+        /* If an AP claimed a band and stopped, the BSP used to wait forever.
+         * Report that specific failure on machines where it occurs. */
+        if (irq_timer_active() && irq_ticks() - wait_start > 15000)
+            panic("SMP worker stalled: parallel rendering did not finish in 15 seconds");
+        __asm__ volatile("pause");
+    }
+    parallel_busy = 0;
 }

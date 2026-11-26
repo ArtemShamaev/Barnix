@@ -12,6 +12,11 @@ typedef struct {
     unsigned int atime, mtime, ctime;
 } FsFileInfo;
 int fs_file_info(const char *path, FsFileInfo *info);
+/* The link itself (lstat), its target text (no zero added; length or -errno),
+ * and a new link name -> target. Other calls follow links. */
+int fs_link_info(const char *path, FsFileInfo *info);
+int fs_readlink(const char *path, char *out, unsigned int capacity);
+int fs_symlink(const char *target, const char *path);
 int fs_chmod(const char *path, unsigned int mode);
 int fs_init(void);
 int fs_format(const char *device);

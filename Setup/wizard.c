@@ -14,7 +14,7 @@
 #include "memory.h"
 
 #define PREFIX_SECTORS 2048U
-#define ROOT_SECTORS 8192U   /* 4 MiB template: Setup/build.py FS_SECTORS, ext2_import.inc */
+#define ROOT_SECTORS 10240U  /* 5 MiB template: Setup/build.py FS_SECTORS, ext2_import.inc */
 #define PAYLOAD_SECTORS (PREFIX_SECTORS + ROOT_SECTORS)
 #ifdef BARNIX_EFI
 #define ESP_SECTORS (64U * 2048U)

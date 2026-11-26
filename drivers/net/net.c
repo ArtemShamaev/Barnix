@@ -4,6 +4,7 @@
 #include "net.h"
 #include "net_driver.h"
 #include "wifi.h"
+#include "wifi_rtw8821ce.h"
 #include "barnix.h"
 #include "usb_time.h"
 #include "fs.h"
@@ -80,6 +81,7 @@ void net_random(void *out, unsigned int length)
 void net_init(void)
 {
     adapter = have_cable = 0; state = NET_DISCONNECTED; configured = 0;
+    net_tcp_init();   /* connections from kernel memory, before programs take it */
     {   /* calibrate the clock */
         tsc_per_ms = timer_tsc_per_ms();
         if (!tsc_per_ms) tsc_per_ms = 1024;
@@ -95,7 +97,10 @@ void net_init(void)
                 unsigned int pci = bus << 16 | slot << 11 | fn << 8, id = net_pci_read(pci, 0);
                 if ((id & 0xffff) == 0xffff) { if (!fn) break; continue; }
                 unsigned int class = net_pci_read(pci, 8) >> 16;
-                if (class == 0x0280 && !radio) radio = wifi_identify(pci, id);
+                if (class == 0x0280 && !radio) {
+                    radio = wifi_identify(pci, id);
+                    wifi_rtw8821ce_attach(id);
+                }
                 for (int i = 0; i < 4 && class == 0x0200; i++) {
                     NetDriver found;
                     if (used[i] || probes[i](pci, id, &found)) continue;
@@ -341,6 +346,9 @@ int net_ip_send(unsigned int destination, int protocol, const void *payload, uns
 }
 
 /* ------------------------------------------------------------ receive */
+/* Datagrams for ports nobody here waits on: Linux programs' sockets. */
+void (*net_udp_hook)(unsigned int source, unsigned int source_port, unsigned int port,
+                     const unsigned char *data, unsigned int length);
 static struct { unsigned int port, length, source; int ready; u8 data[1500]; } udp_wait;
 static struct { unsigned int id, sequence; int done; } ping_wait;
 static void icmp_input(unsigned int source, const u8 *src_mac, u8 *icmp, unsigned int length)
@@ -355,6 +363,26 @@ static void icmp_input(unsigned int source, const u8 *src_mac, u8 *icmp, unsigne
         ip_frame(source, src_mac, 1, reply, length);
     } else if (icmp[0] == 0 && get16(icmp + 4) == ping_wait.id && get16(icmp + 6) == ping_wait.sequence) ping_wait.done = 1;
 }
+/* bnm debug: the developer's computer on the same network sends
+ * "barnix-debug SEQ COMMAND" as a UDP broadcast to port 47002; answers and
+ * a report every 5 seconds go back as broadcasts to port 47000. Broadcasts
+ * work even while unicast frames from the access point do not arrive. */
+enum { DEBUG_IN_PORT = 47002, DEBUG_OUT_PORT = 47000 };
+static struct { int active, ready; unsigned int seq, last_seq, last_report, reports; char command[200]; } debug;
+static void debug_input(const u8 *data, unsigned int length)
+{
+    static const char tag[] = "barnix-debug ";
+    if (!debug.active || debug.ready || length < sizeof(tag) || memcmp(data, tag, sizeof(tag) - 1)) return;
+    unsigned int at = sizeof(tag) - 1, seq = 0;
+    while (at < length && data[at] >= '0' && data[at] <= '9') seq = seq * 10 + (data[at++] - '0');
+    if (seq == debug.last_seq) return;   /* the computer repeats commands: broadcasts get lost */
+    while (at < length && data[at] == ' ') at++;
+    unsigned int n = 0;
+    while (at < length && n + 1 < sizeof(debug.command) && data[at] != '\n' && data[at]) debug.command[n++] = (char)data[at++];
+    debug.command[n] = 0;
+    debug.seq = debug.last_seq = seq;
+    debug.ready = 1;
+}
 static void ip_input(const u8 *src_mac, u8 *ip, unsigned int length)
 {
     if (length < 20 || (ip[0] >> 4) != 4) return;
@@ -362,12 +390,16 @@ static void ip_input(const u8 *src_mac, u8 *ip, unsigned int length)
     if (header < 20 || total < header || total > length || net_checksum_end(net_checksum_add(0, ip, header))) return;
     if (get16(ip + 6) & 0x3fff) return;   /* fragments are not reassembled */
     unsigned int source = get32(ip + 12), destination = get32(ip + 16);
-    if (destination != my_ip && destination != 0xffffffffU && my_ip) return;
+    if (destination != my_ip && destination != 0xffffffffU && destination != (my_ip | ~my_mask) && my_ip) return;
     if (source && (source & my_mask) == (my_ip & my_mask)) arp_learn(source, src_mac);
     u8 *payload = ip + header;
     unsigned int size = total - header;
     if (ip[9] == 1) icmp_input(source, src_mac, payload, size);
     else if (ip[9] == 6) tcp_input(source, payload, size);
+    else if (ip[9] == 17 && size >= 8 && get16(payload + 2) == DEBUG_IN_PORT) debug_input(payload + 8, size - 8);
+    else if (ip[9] == 17 && size >= 8 && net_udp_hook && get16(payload + 2) != udp_wait.port &&
+             get16(payload + 4) >= 8 && get16(payload + 4) <= size)
+        net_udp_hook(source, get16(payload), get16(payload + 2), payload + 8, get16(payload + 4) - 8);
     else if (ip[9] == 17 && size >= 8 && get16(payload + 2) == udp_wait.port && !udp_wait.ready) {
         unsigned int data = get16(payload + 4);
         if (data < 8 || data > size) return;
@@ -416,6 +448,14 @@ static int udp_receive(unsigned int port, unsigned int timeout_ms)
         if (udp_wait.ready && udp_wait.port == port) return 0;
     }
     return -1;
+}
+
+static int ensure(void);
+int net_udp_send(unsigned int destination, unsigned int source_port, unsigned int port, const void *data, unsigned int length)
+{
+    int problem = ensure();
+    if (problem) return problem;
+    return udp_send(destination, source_port, port, data, length);
 }
 
 /* ------------------------------------------------------------ DHCP */
@@ -519,6 +559,9 @@ static int ensure(void)
     if (wifi_chosen) return net_connect_wifi(wifi_name, wifi_password);
     return net_connect_cable();
 }
+
+int net_ensure(void) { return ensure(); }
+unsigned int net_dns_server(void) { return my_dns ? my_dns : 0x08080808U; }
 
 /* ------------------------------------------------------------ DNS */
 static struct { char name[64]; unsigned int address, expires; } dns_cache[8];
@@ -631,6 +674,114 @@ int net_ping_host(unsigned int address, unsigned int *milliseconds)
     }
     return -1;
 }
+/* "barnix SEQ PART/PARTS\n" and up to 1200 bytes of text per datagram. */
+static void debug_send(unsigned int seq, const char *text, unsigned int length)
+{
+    static u8 packet[1300];
+    unsigned int parts = length ? (length + 1199) / 1200 : 1;
+    for (unsigned int part = 0; part < parts; part++) {
+        unsigned int n = 0, piece = length - part * 1200 > 1200 ? 1200 : length - part * 1200;
+        put16(packet, DEBUG_OUT_PORT); put16(packet + 2, DEBUG_OUT_PORT); put16(packet + 6, 0);
+        char head[48];
+        unsigned int values[3] = {seq, part + 1, parts}, h = 0;
+        memcpy(head, "barnix ", 7); h = 7;
+        for (int v = 0; v < 3; v++) {
+            char digits[12]; int d = 0;
+            unsigned int x = values[v];
+            do digits[d++] = (char)('0' + x % 10); while (x /= 10);
+            while (d) head[h++] = digits[--d];
+            head[h++] = v == 0 ? ' ' : v == 1 ? '/' : '\n';
+        }
+        memcpy(packet + 8, head, h); n = 8 + h;
+        memcpy(packet + n, text + part * 1200, piece); n += piece;
+        put16(packet + 4, n);
+        ip_frame(0xffffffffU, broadcast, 17, packet, n);
+    }
+}
+static char debug_text[4096];
+/* First lines of every report: the Wi-Fi state and our address. */
+static unsigned int debug_status(char *out, unsigned int capacity)
+{
+    unsigned int n = 0;
+    const char *parts[4] = {"wifi: ", wifi_adapter(), " - ", wifi_status()};
+    for (int i = 0; i < 4; i++)
+        for (const char *p = parts[i]; p && *p && n + 1 < capacity; p++) out[n++] = *p;
+    const char *ip = "\nIP ";
+    while (*ip && n + 1 < capacity) out[n++] = *ip++;
+    for (int i = 3; i >= 0 && n + 5 < capacity; i--) {
+        unsigned int v = my_ip >> (8 * i) & 255;
+        if (v >= 100) out[n++] = (char)('0' + v / 100);
+        if (v >= 10) out[n++] = (char)('0' + v / 10 % 10);
+        out[n++] = (char)('0' + v % 10);
+        if (i) out[n++] = '.';
+    }
+    if (n + 1 < capacity) out[n++] = '\n';
+    out[n] = 0;
+    return n;
+}
+static unsigned int debug_report(char *out, unsigned int capacity)
+{
+    unsigned int n = debug_status(out, capacity);
+    return n + wifi_rtw8821ce_debug("report", out + n, capacity - n);
+}
+static void debug_answer(void)
+{
+    const char *c = debug.command;
+    unsigned int length = 0;
+    print(CYAN, "debug: "); println(WHITE, c);
+    if (c[0] == 'p' && c[1] == 'i' && c[2] == 'n' && c[3] == 'g' && (c[4] == ' ' || !c[4])) {
+        unsigned int address = my_gateway, ms = 0;
+        if (c[4] && parse_dotted(c + 5, &address)) address = 0;
+        int failed = !address || net_ping_host(address, &ms);
+        const char *answer = failed ? "ping: no reply" : "ping: reply";
+        while (answer[length]) { debug_text[length] = answer[length]; length++; }
+        if (!failed) {
+            char digits[12]; int d = 0;
+            do digits[d++] = (char)('0' + ms % 10); while (ms /= 10);
+            debug_text[length++] = ' ';
+            while (d) debug_text[length++] = digits[--d];
+            memcpy(debug_text + length, " ms", 3); length += 3;
+        }
+        debug_text[length++] = '\n';
+        length += debug_report(debug_text + length, sizeof(debug_text) - length);
+    } else if (!strcmp(c, "report")) length = debug_report(debug_text, sizeof(debug_text));
+    else length = wifi_rtw8821ce_debug(c, debug_text, sizeof(debug_text));
+    if (!length) {
+        static const char unknown[] = "unknown command (report, ping [IP], r8/r16/r32 REG, w8/w16/w32 REG VALUE, rf REG, wrf REG VALUE, awake)";
+        memcpy(debug_text, unknown, sizeof(unknown) - 1); length = sizeof(unknown) - 1;
+    }
+    debug_send(debug.seq, debug_text, length);
+}
+/* bnm debug: serves the developer's computer for about milliseconds, then
+ * returns (bnm checks the keyboard in between): 0, or a BARNIX_NET_* error.
+ * 0 milliseconds stops. */
+int net_debug(unsigned int milliseconds)
+{
+    if (!milliseconds) { net_debug_stop(); return 0; }
+    int result = ensure();
+    if (result) return result;
+    if (!debug.active) { debug.active = 1; debug.last_seq = 0; debug.last_report = net_ms() - 5000; }
+    for (unsigned int start = net_ms(); net_ms() - start < milliseconds;) {
+        net_poll();
+        if (debug.ready) { debug_answer(); debug.ready = 0; }
+        if (net_ms() - debug.last_report >= 5000) {
+            debug.last_report = net_ms();
+            unsigned int length = debug_report(debug_text, sizeof(debug_text));
+            debug_send(0, debug_text, length);
+            /* On screen too: whether frames still go out and come in. */
+            print(CYAN, "debug: report "); print_uint(WHITE, ++debug.reports);
+            print(WHITE, " sent; encrypted TX "); print_uint(WHITE, wifi_count(WIFI_TX_ENCRYPTED));
+            print(WHITE, ", group RX "); print_uint(WHITE, wifi_count(WIFI_RX_GROUP_OK));
+            print(WHITE, " bad "); print_uint(WHITE, wifi_count(WIFI_RX_GROUP_BAD));
+            print(WHITE, ", no GTK "); print_uint(WHITE, wifi_count(WIFI_RX_NO_GTK));
+            print(WHITE, ", to IP "); print_uint(WHITE, wifi_count(WIFI_RX_DELIVERED));
+            println(WHITE, wifi_connected() ? "" : ", link lost");
+        }
+    }
+    return 0;
+}
+void net_debug_stop(void) { debug.active = 0; debug.ready = 0; }
+
 int net_ping(unsigned int *milliseconds)
 {
     if (ensure()) { if (milliseconds) *milliseconds = 0; return -1; }

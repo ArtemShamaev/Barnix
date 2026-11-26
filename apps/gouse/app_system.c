@@ -1,4 +1,5 @@
 /* Control Panel, Clipboard viewer and About Happy Gouse. */
+#include "version.h"
 #include "gouse.h"
 
 /* ---------------------------------------------------------------- Control Panel */
@@ -173,10 +174,11 @@ static void about_paint(GWindow *w, BgxCanvas *c)
         bgx_fill(c, 0, y, w->w, 1, BGX_RGB(30 + k / 5, 90 + k / 4, 170 + k / 4 > 255 ? 255 : 170 + k / 4));
     }
     g_logo(c, 16, 11, 128);
+    g_barnix_logo(c, w->w - 64, 12, 48);
     bgx_text_shadow(c, 160, 30, "Happy Gouse", 0xffffff, 2);
     bgx_text_shadow(c, 160, 66, "Version " GOUSE_VERSION, 0xe8f0ff, 1);
     bgx_text_shadow(c, 160, 86, "A windowed environment", 0xe8f0ff, 1);
-    bgx_text_shadow(c, 160, 104, "for Barnix", 0xe8f0ff, 1);
+    bgx_text_shadow(c, 160, 104, "for Barnix " BARNIX_VERSION, 0xe8f0ff, 1);
     char line[96]; int y = 162, open = 0;
     for (const GApp *const *app = g_apps; app < g_apps + g_app_count; app++) if (g_find(*app)) open++;
     g_format(line, sizeof(line), "Screen: %d x %d, true color", g_screen_w, g_screen_h); g_text(c, 16, y, line, g_theme.text); y += 18;

@@ -14,9 +14,9 @@ enum { M_REFRESH = 20, M_UPGRADE, M_CLOSE, M_ABOUT, M_REPO };
 enum { BASE = 1, ESSENTIAL = 2 };
 
 typedef struct {
-    char name[24], version[32], file[96], description[100], description_ru[160], category[16];
+    char name[40], version[40], file[120], description[100], description_ru[160], category[16];
     unsigned int size, installed_kib, flags;
-    char installed[32];   /* the installed version, "" when not installed */
+    char installed[40];   /* the installed version, "" when not installed */
 } Package;
 typedef struct {
     Package packages[MAX_PACKAGES];
@@ -77,6 +77,7 @@ static void repo_line(State *s, char *line)
     char *part[10];
     int n = split(line, part, 10);
     if (n < 7 || s->count >= MAX_PACKAGES) return;
+    if (n > 7 && g_equal(part[7], "libs")) return;   /* libraries of Linux programs: brm installs them along */
     Package *p = &s->packages[s->count++];
     for (unsigned int i = 0; i < sizeof(*p); i++) ((char *)p)[i] = 0;
     g_copy(p->name, part[0], sizeof(p->name)); g_copy(p->version, part[1], sizeof(p->version));
@@ -91,6 +92,7 @@ static void local_line(State *s, char *line)
     char *part[6];
     int n = split(line, part, 6);
     if (n < 2) return;
+    if (n > 4 && g_equal(part[4], "libs")) return;
     Package *p = find(s, part[0]);
     if (!p) {   /* installed but not in the repository */
         if (s->count >= MAX_PACKAGES) return;

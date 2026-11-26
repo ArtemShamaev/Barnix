@@ -344,8 +344,9 @@ on Legacy BIOS) and about 16 MiB of RAM above the program arena.
   prompt, as DOS programs did under Windows 1: Gouse saves its windows, the
   kernel runs the program, and Gouse comes back with the same windows.
 
-Sources are in `apps/gouse/`; `scripts/gouse_assets.py` draws the logo and the
-icons from vector shapes (`--png DIR` also writes `logo.png` and `icons.png`)
+Sources are in `apps/gouse/`; `scripts/gouse_assets.py` draws the Happy Gouse
+and Barnix logos and application icons from vector shapes (`--png DIR` also
+writes `logo.png`, `barnix-logo.png` and `icons.png`)
 and stores their pixels deflated (unpacked with `bnet_inflate` at start-up).
 
 ### Happy Gouse 1.1: desktop shortcuts and Gouse Web
@@ -593,6 +594,13 @@ missing.
   `/usr/lib`, `/usr/libexec`, `/usr/share` are readable by every user and
   `/tmp` is everyone's.
 
+## ABI 15: symbolic links, Linux programs from Debian
+
+- `symlink(target, path)`: brm unpacks Debian i386 packages, whose
+  libraries and loader (`/lib/ld-linux.so.2`) are symbolic links.
+- The kernel follows links in every path (at most 8 per lookup); `ls` and
+  Linux programs see them, `rm` removes the link itself.
+
 ## Developer IDE and the manuals
 
 The IDE colors C, C++ and Nova, numbers lines, keeps the indentation, undoes
@@ -725,3 +733,47 @@ the sound card at 0x41004000 and Python's REPL ended in "Fault in Linux ABI
 kernel handler" (QEMU with -smp and intel-hda, as Setup/run.py starts it).
 That panic now names the vector, EIP, error code and CR2. Gouse forgets held
 keys after a nested program, so F5 after Ctrl+F5 debugs again.
+
+## Timer interrupt and process address spaces
+
+The kernel has a 1000 Hz timer interrupt (`kernel/irq.c`: the Local APIC
+timer measured against the TSC, PIT channel 0 without an APIC); waiting for a
+key and `sleep_ms` halt the processor until the next tick instead of
+spinning. Every Linux process now has its own page directory with pages from
+`kernel/linux/linux_pages.c` only where it has memory (the 16..32 MiB arena
+holds page tables, launches reserve the rest). A switch loads the directory
+instead of copying the 4 MiB or 256 MiB window, `fork` copies only the pages
+in use, and eight processes run at once instead of three. glibc's `fork()`
+(clone with SIGCHLD and the TID flags) works; GCC builds a program in seconds
+and runs at 512 MiB under UEFI. Linux programs run with interrupts on: when
+the timer interrupts one in ring 3 after 10 ms and another is ready, the kernel
+switches to it (`linux_task_timer`); system calls are never interrupted, so
+the kernel needs no locks (`make test-preempt`). Ctrl+C ends every process
+of the launch (status 130): the timer looks at the PS/2 port every 20 ms
+while a program computes (`keyboard_interrupt` keeps the bytes for the
+readers), and a terminal read ends on it unless the program has its own
+SIGINT handler (Python's REPL). `kill(pid, sig)` ends a process unless the
+signal is ignored; handlers do not run yet. `nanosleep` sleeps on the timer
+and gives the CPU away, and the clocks follow it.
+
+Ctrl+Alt+Backspace stops any stuck program, Happy Gouse too, and returns to
+the shell (status 130, "Program stopped"). The kernel's timer looks at the
+keys every 20 ms while a native program's own code runs (never in the middle
+of kernel code or of `smp_parallel`), and the program's key and sleep calls
+check for it at their end, for programs that keep polling (`make test-stop`).
+`elf_return` takes ebp from the saved kernel stack, as the stopped program's
+ebp is its own.
+
+## Polish for 0.4.0
+
+One version for the whole system, `include/abi/version.h` (shell banner,
+`uname`, Happy Gouse's About window, brm package versions). The shell shows a
+successful exit in grey and a failing one in red; login, first start, su/sudo
+and kernel messages follow the system language. UEFI machines boot to a
+true-color screen with the Barnix mark (rendered from
+`gouse_assets.barnix_logo()` by `scripts/boot_logo.py`), the version and a
+progress bar; the artificial boot animation delays are gone. Happy Gouse
+breaks desktop labels into two lines, opens windows centered when they do not
+fit right of the icons, and shows the home's Desktop folder in the interface
+language. The kernel reads the CMOS clock (`kernel/rtc.c`): Linux programs get
+the real date and new or written files get real times.

@@ -73,8 +73,12 @@ _Static_assert(sizeof(LinuxTrapFrame) == 68, "i386 syscall trap frame");
 int linux_syscall_dispatch(LinuxSyscallFrame *frame);
 
 /* Internal outcomes, outside the Linux errno range; never returned to users. */
-enum { LINUX_IO_WAIT = -4096, LINUX_IO_SIGPIPE = -4097 };
-int linux_io_ready(unsigned int slot);
+/* LINUX_IO_BLOCK: wait for an event (linux_task_block), deadline in linux_io_deadline. */
+enum { LINUX_IO_WAIT = -4096, LINUX_IO_SIGPIPE = -4097, LINUX_IO_INTERRUPT = -4098, LINUX_IO_BLOCK = -4099 };
+extern unsigned int linux_io_deadline;
+/* A pipe transfer that waits (pending per thread slot). */
+int linux_io_ready(unsigned int slot, unsigned int table);
 int linux_io_resume(void);
+int linux_io_cancel(unsigned int slot);
 
 #endif

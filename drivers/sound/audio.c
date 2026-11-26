@@ -1,7 +1,6 @@
 /* Sound: a small software mixer feeding Intel High Definition Audio or AC'97
- * by DMA, plus the PC speaker for tones. Barnix runs without interrupts, so
- * the cyclic DMA buffer is refilled from audio_update(), which frame
- * presentation and input polling call; a short stall plays silence. */
+ * by DMA, plus the PC speaker for tones. The timer refills the cyclic DMA
+ * buffer even while an application is loading or rendering a long frame. */
 #include "audio.h"
 #include "storage_pci.h"
 #include "linux_memory.h"
@@ -32,6 +31,18 @@ static Voice voices[VOICES];
 static int voice_generation;
 static unsigned int tsc_per_ms;
 static int has_clflush;
+static volatile int updating;
+
+static unsigned int irq_save(void)
+{
+    unsigned int flags;
+    __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+static void irq_restore(unsigned int flags)
+{
+    if (flags & 0x200U) __asm__ volatile("sti" ::: "memory");
+}
 
 /* Real chipsets may read the DMA buffers without snooping the processor
  * caches (QEMU always sees memory): write the lines back after each change. */
@@ -485,11 +496,15 @@ static void speaker_program(unsigned int hz)
 
 void audio_update(void)
 {
+    /* The timer may interrupt a foreground refill. Skip that tick and let
+     * the foreground call finish; the next tick will catch up. */
+    if (updating) return;
+    updating = 1;
     if (speaker_hz) {
         out8(0x43, 0xe8);                                 /* read back channel 2 status */
         if ((in8(0x42) >> 1 & 3) != 3 || (in8(0x61) & 3) != 3) speaker_program((unsigned int)speaker_hz);
     }
-    if (!running) return;
+    if (!running) { updating = 0; return; }
     unsigned int position = hardware_position();
     unsigned int advanced = (position + RING_FRAMES - last_position) % RING_FRAMES;
     /* Silence what has been played, so a stall repeats nothing old. */
@@ -509,6 +524,7 @@ void audio_update(void)
         fill = (fill + count) % RING_FRAMES;
         queued += count;
     }
+    updating = 0;
 }
 
 int audio_sleep(unsigned int milliseconds)
@@ -549,12 +565,13 @@ int audio_play(const BarnixSound *sound)
         (sound->channels != 1 && sound->channels != 2) || (sound->bits != 8 && sound->bits != 16) ||
         sound->rate < 4000 || sound->rate > 96000) return -1;
     audio_update();
+    unsigned int flags = irq_save();
     int slot = -1;
     for (int v = 0; v < VOICES && slot < 0; v++) if (!voices[v].active) slot = v;
     if (slot < 0) {                                       /* replace the oldest one-shot */
         for (int v = 0; v < VOICES; v++)
             if (!voices[v].loop && (slot < 0 || voices[v].generation < voices[slot].generation)) slot = v;
-        if (slot < 0) return -1;
+        if (slot < 0) { irq_restore(flags); return -1; }
     }
     Voice *voice = &voices[slot];
     voice->active = 0;
@@ -578,7 +595,9 @@ int audio_play(const BarnixSound *sound)
             at = (at + part) % RING_FRAMES; count -= part;
         }
     }
-    return voice->generation << 4 | slot;
+    int id = voice->generation << 4 | slot;
+    irq_restore(flags);
+    return id;
 }
 
 void audio_stop(int id)
@@ -599,8 +618,10 @@ void audio_volume(int volume) { master = volume < 0 ? 0 : volume > 256 ? 256 : v
 
 void audio_reset(void)
 {
+    unsigned int flags = irq_save();
     audio_stop(-1);
     audio_speaker(0);
     master = 256;
     audio_update();
+    irq_restore(flags);
 }

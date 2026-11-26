@@ -49,8 +49,10 @@ def boot(firmware, directory, iso='barnix64.iso', marker='stage 0 done'):
         process.stdin.flush()
         process.wait(timeout=10)
     assert 'long mode OK' in screen and 'pointer size 8' in screen and 'stage 0 done' in screen, screen
+    # 6 GiB of RAM: the direct map reaches pages above 4 GiB.
+    assert 'memory test above 4 GiB: OK' in screen, screen
     if iso == 'barnix64.iso':
-        usable = [line for line in screen.splitlines() if line.startswith('usable RAM')]
+        usable = [line for line in screen.splitlines() if line.startswith('RAM:')]
         print(f'{firmware}: {usable[0] if usable else "no memory map"}')
     return screen
 

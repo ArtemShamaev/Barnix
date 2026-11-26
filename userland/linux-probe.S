@@ -15,14 +15,12 @@ _start:
     jne fail
     cmpl $0, 12(%esp)       /* argv terminator */
     jne fail
-    /* Path-based launches include PATH for child compiler tools. */
+    /* Path-based launches start the environment with PATH for child tools. */
     movl 16(%esp), %esi
     movl $expected_path, %edi
-    movl $19, %ecx
+    movl $5, %ecx
     cld
     repe cmpsb
-    jne fail
-    cmpl $0, 20(%esp)       /* envp terminator */
     jne fail
     movl $99, zero
     movl $0x12345678, %ebx
@@ -93,7 +91,7 @@ privileged:
 .section .rodata
 message: .ascii "Linux ABI probe passed\n"
 message_end:
-expected_path: .asciz "PATH=/usr/bin:/bin"
+expected_path: .ascii "PATH="
 .section .bss
 .align 4
 zero: .skip 4

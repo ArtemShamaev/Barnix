@@ -29,12 +29,12 @@ class Guest:
             time.sleep(.2)
             try: text=self.screen()
             except FileNotFoundError: continue
-            if 'New root password:' in text or 'Login:' in text:break
+            if 'New root password:' in text or 'Login:' in text or 'Пользователь:' in text:break
             if 'RAM only' in text: self.key('ret'); time.sleep(.5)
         if 'New root password:' in text:
             for prompt,value in [('New root password:','rootpw'),('Repeat root password:','rootpw'),('New username:','alice'),('New user password:','alicepw'),('Repeat user password:','alicepw')]:
                 self.expect(prompt);self.type(value);self.key('ret')
-        self.expect('Login:');self.type('root');self.key('ret');self.expect('Password:')
+        self.expect(('Login:', 'Пользователь:'));self.type('root');self.key('ret');self.expect(('Password:', 'Пароль:'))
         self.type('rootpw');self.key('ret');self.expect('bssh>',15)
         self.type('cd /');self.key('ret');time.sleep(.3)
 
@@ -70,10 +70,12 @@ class Guest:
         return '\n'.join(data[i:i+80].decode('cp866').rstrip() for i in range(0, 2000, 80))
 
     def expect(self, text, timeout=8):
+        # A tuple: any of them (the login in the boot language).
+        options = text if isinstance(text, tuple) else (text,)
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             screen = self.screen()
-            if text in screen: return screen
+            if any(option in screen for option in options): return screen
             time.sleep(.15)
         raise AssertionError(f'Missing {text!r}:\n{screen}')
 

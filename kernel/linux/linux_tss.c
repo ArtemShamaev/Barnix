@@ -22,6 +22,16 @@ extern uint64_t gdt_tls_descriptor;
 uint64_t linux_tss_tls_get(void) { return gdt_tls_descriptor; }
 void linux_tss_tls_set(uint64_t descriptor) { gdt_tls_descriptor = descriptor; }
 
+/* The GDT descriptor of a Linux user_desc (set_thread_area, clone's TLS). */
+int linux_tss_descriptor(unsigned int address, uint64_t *descriptor)
+{
+    if (!linux_user_range(address, 16)) return -14; /* EFAULT */
+    uint64_t saved = gdt_tls_descriptor;
+    int error = linux_tss_set_thread_area(address);
+    *descriptor = gdt_tls_descriptor;
+    gdt_tls_descriptor = saved;
+    return error;
+}
 int linux_tss_set_thread_area(unsigned int address)
 {
     if (!linux_user_range(address, 16)) return -14; /* EFAULT */

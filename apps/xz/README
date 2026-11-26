@@ -1,0 +1,3 @@
+XZ Embedded (https://github.com/tukaani-project/xz-embedded), 0BSD: the
+decoder only, for brm's Debian packages (Packages.xz, data.tar.xz).
+xz_config.h is Barnix's: no C library, memory from the program's block.

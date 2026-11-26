@@ -38,7 +38,8 @@ three-byte, three-button packet format.
 - Reset, power settling and debounce use PIT channel 2, not CPU spin estimates.
   Controller/transfer waits are bounded. An idle mouse leaves an interrupt
   request in hardware instead of blocking keyboard input.
-- DMA buffers are static, below 4 GiB and identity mapped. xHCI rings and buffers
+- DMA buffers are below 4 GiB and identity mapped. xHCI scratchpad pages are
+  reserved during boot in the number requested by HCSPARAMS2; rings and buffers
   are aligned so individual transfer segments do not cross 64 KiB boundaries.
   EHCI includes zeroed high DMA address fields for 64-bit capable controllers.
 - USB shares the PCI low-MMIO allocator under UEFI. Root-bus 64-bit BARs above

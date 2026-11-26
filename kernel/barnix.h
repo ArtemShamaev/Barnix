@@ -38,6 +38,7 @@ void strcat(char *dest, const char *src);
 char* strchr(const char *s, int c);
 char* strstr(const char *haystack, const char *needle);
 void input(char *buffer, int max_length, const char *prompt);
+extern int input_interruptible, input_interrupted;
 void input_history_clear(void);
 int strncmp(const char *a, const char *b, int n);
 void strncpy(char *dst, const char *src, int n);

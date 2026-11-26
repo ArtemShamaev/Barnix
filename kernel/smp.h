@@ -11,4 +11,9 @@ int smp_on_extra_core(unsigned int esp);
 /* Calls job(argument, i) once for every i in 0..count-1 on all processors
  * and returns when every call has finished. Jobs must not use the Barnix API. */
 void smp_parallel(void (*job)(void *argument, unsigned int index), void *argument, unsigned int count);
+/* 1 while smp_parallel runs: a program must not be stopped then. */
+int smp_parallel_busy(void);
+/* The boot processor's Local APIC as smp_init found it: 0 none, 1 xAPIC (MMIO
+ * base in *mmio), 2 x2APIC (MSRs). */
+int smp_lapic(volatile unsigned int **mmio);
 #endif

@@ -22,8 +22,8 @@ linux_enter_user:
     movw %ax, %gs
     pushl $0x23
     pushl %ecx
-    /* IRQ routing is not installed yet: IF=0, IOPL=0. */
-    pushl $0x2
+    /* IF=1: the timer may preempt the program (linux_task_timer); IOPL=0. */
+    pushl $0x202
     pushl $0x1b
     pushl %edx
     xorl %eax, %eax

@@ -9,10 +9,9 @@ public class Random implements java.io.Serializable {
     public Random() { this((seedUniquifier *= 181783497276652981L) ^ System.nanoTime()); }
     public Random(long seed) { setSeed(seed); }
     public synchronized void setSeed(long s) { seed = (s ^ 0x5DEECE66DL) & ((1L << 48) - 1); haveNextNextGaussian = false; }
-    protected int next(int bits) {
-        seed = (seed * 0x5DEECE66DL + 0xBL) & ((1L << 48) - 1);
-        return (int) (seed >>> (48 - bits));
-    }
+    /* Native: 48-bit long arithmetic is slow in the interpreter, and world
+     * generation and ticks call this all the time. */
+    protected native int next(int bits);
     public void nextBytes(byte[] bytes) {
         for (int i = 0, len = bytes.length; i < len;)
             for (int rnd = nextInt(), n = Math.min(len - i, 4); n-- > 0; rnd >>= 8) bytes[i++] = (byte) rnd;

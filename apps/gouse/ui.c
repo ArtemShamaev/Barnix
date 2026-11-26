@@ -372,6 +372,14 @@ void g_logo(BgxCanvas *c, int x, int y, int size)
     else if (size >= 48) bgx_image(c, x, y, p + GOUSE_LOGO48, 48, 48, 1);
     else bgx_image(c, x, y, p + GOUSE_LOGO16, 16, 16, 1);
 }
+void g_barnix_logo(BgxCanvas *c, int x, int y, int size)
+{
+    const unsigned int *p = assets();
+    if (!p) return;
+    if (size >= 128) bgx_image(c, x, y, p + BARNIX_LOGO128, 128, 128, size / 128);
+    else if (size >= 48) bgx_image(c, x, y, p + BARNIX_LOGO48, 48, 48, 1);
+    else bgx_image(c, x, y, p + BARNIX_LOGO16, 16, 16, 1);
+}
 int g_icon_named(const char *name)
 {
     for (int i = 0; name && i < ICON_COUNT; i++) if (g_equal_ci(gouse_icon_names[i], name)) return i;

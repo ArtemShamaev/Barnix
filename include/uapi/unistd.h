@@ -38,6 +38,7 @@
 #define __NR_lseek 19
 #define __NR_getpid 20
 #define __NR_access 33
+#define __NR_kill 37
 #define __NR_brk 45
 #define __NR_mmap 90
 #define __NR_munmap 91

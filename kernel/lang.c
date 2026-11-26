@@ -1,3 +1,4 @@
+#include "version.h"
 #include "lang.h"
 #include "barnix.h"
 #include "fs.h"

@@ -59,6 +59,7 @@ def app_packages():
     from system_packages import system_packages
     known = system_packages()
     scratch = tempfile.mkdtemp(prefix='barnix-registration-', dir=OUTPUT)
+    from install_firmware import sources as firmware_sources
     for profile, name in ((manifest[1], 'network'), (manifest[2], 'games')):
         files = {f'/usr/bin/{command}': (ROOT / 'apps/bin' / command, True)
                  for command in profile['commands']}
@@ -75,6 +76,11 @@ def app_packages():
         chosen = [p for p in known if all(Path(d).name in names for d in p.files if d.startswith('/usr/bin/'))
                   and any(Path(d).name in set(profile['commands']) | {e.name for e in examples} for d in p.files)]
         files.update(registration(name, chosen, scratch))
+        if name == 'network':
+            for destination, source in firmware_sources(scratch):
+                if '/rtw88/' in destination or destination.endswith('LICENCE.rtw88'):
+                    continue  # the base image already includes RTL8821CE firmware
+                files[destination] = (source, False)
         lines.append(archive(name, files))
     shutil.rmtree(scratch, ignore_errors=True)
     return lines

@@ -14,6 +14,7 @@
 #include "system_sound.h"
 #include "console_video.h"
 #include "linux_exec.h"
+#include "irq.h"
 #include "video_rgb.h"
 #include "memory.h"
 #include "mouse.h"
@@ -61,19 +62,31 @@ static int app_launch(const char *path) {
     strcpy(launch_path,path);return 0;
 }
 static void app_puts(const char *text) { println(WHITE, text); }
-static void app_panic(const char *text) { if(permissions_root())panic(text);else println(RED,"panic requires root"); }
+/* Ctrl+Alt+Backspace for a stuck program that still polls keys or sleeps
+ * (mostly in kernel code, where the timer leaves it alone): it ends at the
+ * end of such a call, when the kernel has finished that call's work. */
+extern void elf_abort(void);
+static void stop_point(int look)
+{
+    if ((look && keyboard_interrupt(0) == 2) || keyboard_take_stop()) { elf_stopped = 1; elf_abort(); }
+}
+static unsigned int app_poll_key(void) { unsigned int key = keyboard_poll(); stop_point(0); return key; }
+static int app_key_event(BarnixKeyEvent *event) { int got = keyboard_key_event(event); stop_point(0); return got; }
+static void app_sleep(unsigned int milliseconds) { keyboard_sleep(milliseconds); stop_point(1); }
+static void app_panic(const char *text) { if(permissions_root())panic(text);else println(RED,tr("panic requires root")); }
 static const BarnixAPI api = {
     BARNIX_APP_ABI, app_puts, fs_size, fs_read, fs_write, fs_append,
     print, println, clear, app_panic, fs_ls, fs_pwd, fs_df, fs_disk_info,
     disk_list, fs_mount_info, fs_touch, fs_rm, fs_mkdir, fs_cd,
     fs_rmdir, fs_stat, fs_cp, fs_mv, fs_mount, fs_unmount, fs_sync, system_init, tr,
     getch, set_cursor, net_connect_wifi, net_connect_cable, net_scan,
-    net_ping, net_download, net_state, fs_format, fs_unmount_path, fs_lsblk, keyboard_poll, keyboard_sleep, get_current_user,
+    net_ping, net_download, net_state, fs_format, fs_unmount_path, fs_lsblk, app_poll_key, app_sleep, get_current_user,
     set_file_permissions, theme_set, fs_fdisk, mouse_get, console_blit, console_graphic_blit, console_glyph_row, mouse_pointer, fs_getcwd, app_directory, app_launch,
-    app_present, video_display, keyboard_key_event, mouse_motion, app_memory,
+    app_present, video_display, app_key_event, mouse_motion, app_memory,
     smp_cpus, smp_parallel, audio_device, audio_speaker, audio_play, audio_stop, audio_playing, audio_volume,
     net_open, net_send, net_recv, net_close, net_resolve, net_info, net_ping_host, net_random,
-    app_run, clipboard_set, clipboard_get, clipboard_serial, app_file_mode, app_run_area, app_sudo, fs_space
+    app_run, clipboard_set, clipboard_get, clipboard_serial, app_file_mode, app_run_area, app_sudo, fs_space, net_debug,
+    fs_symlink
 };
 static const BarnixAPI *program_api = &api;   /* the table the next program gets */
 extern int elf_enter(unsigned int entry, const BarnixAPI *interface,
@@ -127,6 +140,12 @@ static int keeps_toolchain(void)
     unsigned int n = strlen(outer_program);
     return n >= 5 && !strcmp(outer_program + n - 5, "gouse") && (n == 5 || outer_program[n - 6] == '/');
 }
+static int is_java(void)
+{
+    /* BJVM never calls run(): it needs no nested arena */
+    unsigned int n = strlen(outer_program);
+    return n >= 4 && !strcmp(outer_program + n - 4, "java") && (n == 4 || outer_program[n - 5] == '/');
+}
 static void *app_memory(unsigned int *bytes)
 {
     /* A copy of the frame for programs shown in a window (run_area). */
@@ -135,7 +154,8 @@ static void *app_memory(unsigned int *bytes)
         if (compose) compose_capacity = 1920U * 1200U;
     }
     if (!keeps_toolchain()) {
-        /* Any other program (BJVM with Minecraft) gets that memory too. */
+        /* Any other program gets that memory too; java (BJVM with Minecraft)
+         * also gets the nested arena, as it never uses it. */
         linux_toolchain_release();
     } else if (memory_available() >= TOOLCHAIN_BYTES + (256U << 20) && fs_size("/usr/bin/gcc") >= 0) {
         executable_prepare();
@@ -144,9 +164,15 @@ static void *app_memory(unsigned int *bytes)
         executable_prepare();   /* 512 MiB of RAM: Python still runs in Gouse Prompt and Barnix Code */
         linux_toolchain_prepare(0);
     }
-    return memory_app(bytes);
+    return is_java() ? memory_app_alone(bytes) : memory_app(bytes);
 }
 static int nested, nested_shown;
+static int for_linux;               /* elf_run_for_linux: Linux processes wait meanwhile */
+static unsigned int linux_sockets;  /* their connections, kept when the program ends */
+static int linux_piped;             /* its output goes to a pipe or file: nobody sees a prompt */
+/* Keys for a program whose output is piped: a pager goes on ("more: any key"). */
+static unsigned int piped_getch(void) { return ' '; }
+static unsigned int piped_poll_key(void) { return 0; }
 static int run_once(const char *name, int argc, const char *const *argv, int *status)
 {
     if (running) { println(RED, tr("nested execution is unsupported")); return -1; }
@@ -189,7 +215,7 @@ static int run_once(const char *name, int argc, const char *const *argv, int *st
         if(name[0]=='/')strcpy(canonical,name);
         else {if(fs_getcwd(cwd,sizeof(cwd))<0)return -1;strcpy(canonical,cwd);strcat(canonical,"/");strcat(canonical,name);}
         if((strncmp(canonical,"/usr/bin/",9)&&strncmp(canonical,"/bin/",5))||strstr(canonical,"/../")||strstr(canonical,"/./")) {
-            println(RED,"Native ABI programs must be installed in /usr/bin by root; use Linux ELF for user programs");return -1;
+            println(RED,tr("Native ABI programs must be installed in /usr/bin by root; use Linux ELF for user programs"));return -1;
         }
     }
     running = 1;
@@ -203,20 +229,27 @@ static int run_once(const char *name, int argc, const char *const *argv, int *st
     }
     BarnixAPI compatibility = *program_api;
     compatibility.version=executable[8];
+    if (for_linux && linux_piped) { compatibility.getch = piped_getch; compatibility.poll_key = piped_poll_key; }
     keyboard_events_reset();
     mouse_motion(0, 0);
     unsigned int image_end = APP_LOAD_MIN;
     for (unsigned int i = 0; i < plan.count; i++)
         if (plan.segments[i].address + plan.segments[i].memory_size > image_end)
             image_end = plan.segments[i].address + plan.segments[i].memory_size;
+    keyboard_take_stop();   /* a combination pressed before is not for this one */
     unsigned int paging = fault_guard_enter(image_end);
     *status = elf_enter(plan.entry, &compatibility, argc, argv, (void *)APP_STACK_TOP);
     fault_guard_leave(paging);
-    console_ansi_reset();
+    if (!for_linux) console_ansi_reset();   /* the Linux terminal keeps its state */
     if (!nested) { video_present(0, 0, 0); audio_reset(); memory_app_release(); last_frame = 0; area_w = area_h = 0; run_as_root = 0; }
     else audio_stop(-1);
-    net_reset();
+    net_reset_except(for_linux ? linux_sockets : 0);
     running = 0;
+    if (elf_stopped) {   /* Ctrl+Alt+Backspace cut it off (irq.c) */
+        elf_stopped = 0;
+        keyboard_events_reset();
+        println(YELLOW, tr("Program stopped: Ctrl+Alt+Backspace"));
+    }
     return 0;
 }
 
@@ -402,12 +435,12 @@ static unsigned int nested_getch(void)
 static unsigned int nested_poll_key(void)
 {
     if (windowed && window_dirty) window_show(0);
-    return nested_shown ? keyboard_poll() : 0;
+    return nested_shown ? app_poll_key() : 0;
 }
 static int nested_key_event(BarnixKeyEvent *event)
 {
     if (windowed && window_dirty) window_show(0);
-    return nested_shown ? keyboard_key_event(event) : 0;
+    return nested_shown ? app_key_event(event) : 0;
 }
 static void nested_goto_xy(int x, int y) { nested_reveal(1); nested_tui(); set_cursor(x, y); }
 static void nested_screen(const unsigned short *cells) { nested_reveal(1); nested_tui(); console_blit(cells); }
@@ -586,4 +619,106 @@ int elf_run(const char *name,int argc,const char *const *argv,int *status) {
         while(getch()==KEY_MOUSE){}
         if(fs_cd(cwd))fs_cd("/");
     }
+}
+
+/* ------------------------------------------- Barnix programs from Linux */
+/* A Linux process (fish, bash) runs a Barnix program: the processes wait
+ * while it runs on its own. It gets the program arena, whose contents
+ * (Linux page tables live there) wait in swap meanwhile. With capture
+ * what it prints is collected in *output instead of shown. */
+static void read_secret(char *out, int capacity)
+{
+    int n = 0;
+    for (;;) {
+        unsigned int key = getch();
+        if (key == '\n') break;
+        if (key == '\b') { if (n) n--; continue; }
+        if (key >= ' ' && key <= '~' && n < capacity - 1) out[n++] = (char)key;
+    }
+    out[n] = 0;
+    println(WHITE, "");
+}
+/* sudo COMMAND: the Barnix command as root, after root's password. */
+static int run_sudo(int argc, const char *const *argv, int *status)
+{
+    *status = 1;
+    if (argc < 2) { println(RED, "sudo COMMAND [ARGS] (root password required)"); return 0; }
+    char path[256];
+    const char *name = argv[1];
+    if (strlen(name) + 10 >= sizeof(path)) return -36;
+    if (!strchr(name, '/')) {
+        strcpy(path, "/usr/bin/"); strcat(path, name);
+        if (fs_size(path) < 0) { strcpy(path, "/bin/"); strcat(path, name); }
+    } else strcpy(path, name);
+    char previous[MAX_USERNAME], cwd[256];
+    strcpy(previous, get_current_user());
+    if (fs_getcwd(cwd, sizeof(cwd)) < 0) cwd[0] = 0;
+    if (!permissions_root()) {
+        char password[MAX_PASSWORD];
+        console_capture_pause(1);
+        print(CYAN, "[sudo] root password: ");
+        read_secret(password, sizeof(password));
+        console_capture_pause(0);
+        int wrong = authenticate_user("root", password) != 0;
+        memset(password, 0, sizeof(password));
+        if (wrong) { println(RED, tr("Authentication failed")); system_sound(SYSTEM_SOUND_ERROR); return 0; }
+    }
+    permissions_restore("root");   /* the user may only run commands, root reads them */
+    unsigned char header[16];
+    int result = 0;
+    if (fs_read(path, 0, header, sizeof(header)) != (int)sizeof(header)) {
+        print(RED, "sudo: command not found: "); println(RED, name); *status = 127;
+    } else if (header[7] != 255)
+        println(RED, tr("sudo runs Barnix commands here; run Linux programs as root from bssh"));
+    else result = run_once(path, argc - 1, argv + 1, status);
+    permissions_restore(previous);
+    if (cwd[0]) fs_cd(cwd);
+    settings_load();
+    return result;
+}
+enum { LINUX_ARENA = APP_STACK_TOP - APP_LOAD_MIN, CAPTURE = 1U << 20 };
+static unsigned char *swap;
+/* The swap, kept for good: taken at boot (kernel.c), below every block that
+ * comes and goes (a launch's pages, the exec buffer, the program buffer). */
+void elf_linux_prepare(void)
+{
+    if (running) return;   /* a native program holds memory: tried at the exec */
+    if (!swap) swap = memory_kernel_alloc(LINUX_ARENA + CAPTURE);
+}
+int elf_run_for_linux(const char *path, int argc, const char *const *argv, int capture,
+                      const char **output, unsigned int *length, int *status)
+{
+    enum { ARENA = LINUX_ARENA };
+    *output = ""; *length = 0; *status = 0;
+    if (running || for_linux) return -16;
+    elf_linux_prepare();
+    /* A program buffer made now lies above the processes' pages: it goes
+     * back after the program, or those pages could never return. */
+    unsigned char *had = executable && executable != fallback_executable ? executable : 0;
+    if (!swap) {
+        const char *note = "[barnix program from Linux: no memory for the arena swap]\n";
+        while (*note) __asm__ volatile("outb %0, %1" : : "a"(*note++), "Nd"((unsigned short)0xe9));
+        return -12;
+    }
+    char cwd[256];
+    if (fs_getcwd(cwd, sizeof(cwd)) < 0) cwd[0] = 0;
+    memcpy(swap, (void *)APP_LOAD_MIN, ARENA);
+    char *text = (char *)swap + ARENA;
+    if (capture) console_capture(text, CAPTURE);
+    unsigned int saved = saved_kernel_stack, flags;
+    for_linux = 1; linux_piped = capture; linux_sockets = net_in_use();
+    __asm__ volatile("pushfl; popl %0; sti" : "=r"(flags) : : "memory");   /* the keyboard and the timer */
+    const char *base = path;
+    for (const char *q = path; *q; q++) if (*q == '/') base = q + 1;
+    int result = !strcmp(base, "sudo") ? run_sudo(argc, argv, status) : run_once(path, argc, argv, status);
+    __asm__ volatile("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
+    for_linux = 0;
+    saved_kernel_stack = saved;
+    if (capture) { *length = console_captured(); console_capture(0, 0); }
+    memcpy((void *)APP_LOAD_MIN, swap, ARENA);
+    if (!had && executable && executable != fallback_executable &&
+        !memory_kernel_free(executable, executable_capacity)) { executable = 0; executable_capacity = 0; }
+    if (cwd[0]) fs_cd(cwd);   /* the process's folder, whatever the program did */
+    *output = text;
+    return result;
 }

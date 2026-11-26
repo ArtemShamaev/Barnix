@@ -156,9 +156,21 @@ int main(int argc, char **argv)
     int writes = write_calls;
     CHECK(fs_size("large") == 256);
     CHECK(fs_rm("large") == 0);
-    CHECK(fs_cp("link", "copy") == -1);
+    /* Symbolic links: read and copied through, removed themselves. */
+    expect_cat("link", "from-linux\n");
+    CHECK(fs_cp("link", "copy") == 0);
+    expect_cat("copy", "from-linux\n");
+    CHECK(fs_rm("copy") == 0);
     CHECK(fs_write("link", "x", 1) == -1);
-    CHECK(fs_rm("link") == -1);
+    char target[16];
+    CHECK(fs_readlink("link", target, sizeof(target)) == 4 && !memcmp(target, "host", 4));
+    CHECK(fs_symlink("/host", "link2") == 0);
+    expect_cat("link2", "from-linux\n");
+    FsFileInfo info;
+    CHECK(fs_link_info("link2", &info) == 0 && (info.mode & 0xf000) == 0xa000 && info.size == 5);
+    CHECK(fs_file_info("link2", &info) == 0 && (info.mode & 0xf000) == 0x8000);
+    CHECK(fs_rm("link2") == 0 && fs_rm("link") == 0);
+    expect_cat("host", "from-linux\n");
     CHECK(fs_write("a", "hello", 5) == 0);
     CHECK(fs_append("a", " world", 6) == 0);
     CHECK(fs_write("partial", "abcdef", 6) == 0);
@@ -228,6 +240,19 @@ int main(int argc, char **argv)
     CHECK(fs_rmdir("renamed") == 0);
     CHECK(fs_rmdir("/") == -1);
     CHECK(fs_mv("/", "root") == -1);
+    /* into another folder (mv, Linux rename): files, folders, never into itself */
+    CHECK(fs_mkdir("from") == 0); CHECK(fs_mkdir("into") == 0);
+    CHECK(fs_write("from/f", "moved", 5) == 0);
+    CHECK(fs_mkdir("from/sub") == 0);
+    CHECK(fs_write("from/sub/inner", "x", 1) == 0);
+    CHECK(fs_mv("from/f", "into/g") == 0);
+    CHECK(fs_file_size("into/g") == 5); CHECK(fs_file_size("from/f") < 0);
+    CHECK(fs_mv("from/sub", "into/sub") == 0);
+    CHECK(fs_file_size("into/sub/inner") == 1);
+    CHECK(fs_cd("into/sub") == 0); CHECK(fs_cd("..") == 0); CHECK(fs_cd("..") == 0);
+    CHECK(fs_mv("into", "into/sub/loop") == -1);
+    CHECK(fs_rm("into/sub/inner") == 0); CHECK(fs_rmdir("into/sub") == 0);
+    CHECK(fs_rm("into/g") == 0); CHECK(fs_rmdir("into") == 0); CHECK(fs_rmdir("from") == 0);
     CHECK(fs_touch("bad/name") == -1);
     CHECK(fs_touch("123456789012345678901234") == 0);
     CHECK(fs_rm("123456789012345678901234") == 0);

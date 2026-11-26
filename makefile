@@ -22,6 +22,8 @@ OBJS = $(addprefix build/,$(addsuffix .o,\
 	disk \
 	storage_pci \
 	wifi_iwl \
+	wifi_rtw8821ce \
+	rtw8821c_tables \
 	net \
 	net_e1000 \
 	net_pcnet \
@@ -31,7 +33,11 @@ OBJS = $(addprefix build/,$(addsuffix .o,\
 	wifi \
 	wifi_crypto \
 	linux_task \
+	linux_tty \
+	linux_net \
+	linux_proc \
 	linux_memory \
+	linux_pages \
 	linux_exec \
 	linux_syscall \
 	linux_idt \
@@ -57,6 +63,9 @@ OBJS = $(addprefix build/,$(addsuffix .o,\
 	smp_entry \
 	fault \
 	fault_entry \
+	irq \
+	irq_entry \
+	rtc \
 	audio \
 	system_sound \
 	settings \
@@ -66,7 +75,7 @@ OBJS = $(addprefix build/,$(addsuffix .o,\
 DEPS = $(OBJS:.o=.d)
 CFLAGS += -MMD -MP
 
-.PHONY: all rebuild apps usb-disk run run-net run-net-pcnet run-cd run-cd-gcc run_usb clean distclean test test-elf test-shell test-usb test-repo test-web test-gouse-web test-wifi test-wifi-qemu test-text test-lang test-install run-setup
+.PHONY: debug-net all rebuild apps usb-disk run run-net run-net-pcnet run-cd run-cd-gcc run_usb clean distclean test test-elf test-shell test-usb test-repo test-web test-gouse-web test-wifi test-wifi-qemu test-text test-lang test-install run-setup
 .DELETE_ON_ERROR:
 
 $(OBJS): makefile
@@ -90,7 +99,7 @@ rebuild:
 # where SSE spills need 16 bytes: movaps on a misaligned stack is a #GP.
 APP_FP = -march=pentium4 -mfpmath=sse -mincoming-stack-boundary=2
 APP_CFLAGS = -m32 $(APP_FP) -O2 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -U_FORTIFY_SOURCE -Wall -Wextra $(INCLUDES) -Iapps -Ibarnixiolib
-LINUX_COMMANDS = echo pwd cat ls touch write append cp true false
+LINUX_COMMANDS = echo pwd cat ls touch write append cp true false uname
 COMMANDS = beep play df diskinfo devices clear rm mkdir cd rmdir stat mv panic sync mount format unmount help init macro bnm get git brm chmod su sudo whoami useradd theme snake pong fdisk paint execute bcc barnocraft gouse gldemo glrunner java nova
 APPS = apps/hello.elf apps/fileio.elf apps/theme.elf apps/snake.elf apps/asciiart.elf apps/excuse.elf apps/fortune.elf apps/pong.elf $(addprefix apps/bin/,$(sort $(COMMANDS) $(LINUX_COMMANDS)))
 
@@ -146,9 +155,15 @@ apps/bin/beep apps/bin/play: apps/bin/%: apps/%.c $(APP_SOUND_DEPS)
 # Network commands use the BDK Barnix Net library (HTTP, TLS, inflate).
 BNET_RUNTIME = BDK/runtime/net.c BDK/runtime/http.c BDK/runtime/tls.c BDK/runtime/x509.c BDK/runtime/pk.c BDK/runtime/crypto.c BDK/runtime/inflate.c
 BNET_DEPS = $(BNET_RUNTIME) BDK/runtime/bnet.h BDK/runtime/tls.h BDK/include/barnix_net.h include/abi/netinfo.h apps/command.h apps/start.c apps/runtime.c kernel/text.c apps/barnix_app.h include/abi/app_abi.h apps/app.ld scripts/mark_barnix_elf.py makefile
-apps/bin/get apps/bin/git apps/bin/brm: apps/bin/%: apps/%.c $(BNET_DEPS)
+apps/bin/get apps/bin/git: apps/bin/%: apps/%.c $(BNET_DEPS)
 	mkdir -p apps/bin
 	$(CC) $(APP_CFLAGS) -DBARNIX_IN_TREE -IBDK/include -nostdlib -static -no-pie -Wl,--build-id=none -Wl,-T,apps/app.ld apps/start.c apps/runtime.c kernel/text.c $(BNET_RUNTIME) $< -o $@
+	python3 scripts/mark_barnix_elf.py $@
+# brm also unpacks Debian packages: xz-embedded (apps/xz, 0BSD).
+XZ_SOURCES = apps/xz/xz_crc32.c apps/xz/xz_crc64.c apps/xz/xz_dec_lzma2.c apps/xz/xz_dec_stream.c apps/xz/xz_dec_bcj.c
+apps/bin/brm: apps/brm.c apps/brm_debian.inc $(XZ_SOURCES) apps/xz/xz_config.h $(BNET_DEPS)
+	mkdir -p apps/bin
+	$(CC) $(APP_CFLAGS) -DBARNIX_IN_TREE -IBDK/include -Iapps/xz -nostdlib -static -no-pie -Wl,--build-id=none -Wl,-T,apps/app.ld apps/start.c apps/runtime.c kernel/text.c $(BNET_RUNTIME) $(XZ_SOURCES) $< -o $@
 	python3 scripts/mark_barnix_elf.py $@
 
 # Snake and Pong play arcade sounds.
@@ -310,7 +325,7 @@ test-wifi-qemu: barnix.iso
 # One command for the whole suite. `check` runs host-only tests (seconds, no
 # QEMU); `check-all` adds the QEMU boot tests (minutes, headless).
 CHECK_HOST = test test-text test-shell-parse test-vfs test-font test-elf test-wifi test-permissions test-usb-hid test-mouse test-gl
-CHECK_QEMU = test-faults test-shell test-lang test-linux test-pipe test-pipeline test-exec test-linux-commands test-linux-shell test-process-shell test-install test-execute test-add-elf
+CHECK_QEMU = test-faults test-timer test-shell test-lang test-linux test-pipe test-pipeline test-exec test-linux-commands test-linux-shell test-process-shell test-preempt test-stop test-install test-execute test-add-elf
 .PHONY: check check-all
 check: $(CHECK_HOST)
 	@echo "check: all host tests passed"
@@ -444,7 +459,7 @@ clean:
 	rm -f tests/fs_test tests/vfs_test tests/text_test tests/shell_parse_test
 	rm -rf apps/gouse/obj
 	rm -f tests/elf_test $(APPS) apps/barnocraft_assets.h apps/gouse/gouse_assets.h apps/barnocraft_game.o apps/barnocraft_sounds.h apps/gouse/gouse_sounds.h apps/arcade_sounds.h drivers/sound/system_sounds.h
-	rm -f kernel.elf kernel-test.elf userland/linux-probe.elf userland/exec-parent.elf userland/exec-child.elf userland/fork-probe.elf
+	rm -f kernel.elf kernel-test.elf userland/linux-probe.elf userland/exec-parent.elf userland/exec-child.elf userland/fork-probe.elf userland/preempt-probe.elf userland/signal-probe.elf
 	rm -f userland/bssh-run.elf userland/pipe-probe.elf
 	rm -f barnix.iso barnix-legacy-setup.iso barnix-efi-setup.iso kernel-efi.elf
 	rm -f Setup/kernel.elf Setup/kernel-efi.elf
@@ -514,6 +529,12 @@ test-linux-commands: apps
 	python3 tests/linux_commands_test.py
 
 # The normal kernel contains neither the ABI probe nor its test boot entry.
+# The boot screen's Barnix mark, rendered by Happy Gouse's asset script.
+build/boot_logo.h: scripts/boot_logo.py scripts/gouse_assets.py
+	@mkdir -p build
+	python3 scripts/boot_logo.py $@
+build/kernel.o build/kernel-efi.o build/kernel-test.o: build/boot_logo.h
+
 build/kernel-test.o: kernel/kernel.c makefile
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -DBARNIX_LINUX_SELFTEST -c $< -o $@
@@ -543,6 +564,16 @@ userland/fork-probe.elf: userland/fork-probe.c userland/start.S userland/syscall
 .PHONY: test-process-shell
 test-process-shell: barnix.iso userland/exec-parent.elf userland/exec-child.elf userland/fork-probe.elf
 	python3 tests/process_shell_test.py
+
+userland/preempt-probe.elf: userland/preempt-probe.c userland/start.S userland/syscall.h include/uapi/unistd.h
+	$(CC) $(USER_CFLAGS) -nostdlib -static -no-pie -Wl,--build-id=none userland/start.S $< -o $@
+
+userland/signal-probe.elf: userland/signal-probe.c userland/start.S userland/syscall.h include/uapi/unistd.h
+	$(CC) $(USER_CFLAGS) -nostdlib -static -no-pie -Wl,--build-id=none userland/start.S $< -o $@
+
+.PHONY: test-preempt
+test-preempt: barnix.iso userland/preempt-probe.elf userland/signal-probe.elf
+	python3 tests/preempt_test.py
 
 userland/pipe-probe.elf: userland/pipe-probe.c userland/start.S userland/syscall.h include/uapi/unistd.h makefile
 	$(CC) $(USER_CFLAGS) -nostdlib -static -no-pie -Wl,--build-id=none -Wl,-Ttext-segment=0x0a000000 userland/start.S $< -o $@
@@ -687,6 +718,17 @@ Setup/kernel-efi.elf: $(filter-out build/kernel.o build/boot.o,$(OBJS)) build/bo
 test-setup-efi: setup-build
 	python3 Setup/test_efi.py
 
+.PHONY: test-rtw8821ce-emulator
+# Wi-Fi bring-up: talks to `bnm debug` on a Barnix machine on this network
+# (turn a VPN off first); answers go into wifi-debug.log. CMD="r32 608; ping"
+# replaces the default commands.
+debug-net:
+	python3 scripts/wifi_debug.py session wifi-debug.log "$(CMD)"
+
+test-rtw8821ce-emulator:
+	gcc -O2 -std=gnu11 -Wall -Wextra tests/rtw8821ce_emulator.c -o /tmp/rtw8821ce_emulator
+	/tmp/rtw8821ce_emulator
+
 .PHONY: test-permissions
 test-permissions:
 	$(CC) -O2 -ffreestanding -fno-builtin -Wall -Wextra $(INCLUDES) tests/permissions_test.c -o tests/permissions_test
@@ -797,9 +839,16 @@ test-bcc-native: barnix.iso
 tests/fault_probe.elf: tests/fault_probe.c apps/command.h apps/start.c apps/runtime.c kernel/text.c apps/barnix_app.h include/abi/app_abi.h apps/app.ld makefile
 	$(CC) $(APP_CFLAGS) -O1 -nostdlib -static -no-pie -Wl,--build-id=none -Wl,-T,apps/app.ld apps/start.c apps/runtime.c kernel/text.c tests/fault_probe.c -o $@
 	python3 scripts/mark_barnix_elf.py $@
-.PHONY: test-faults
+.PHONY: test-faults test-timer
 test-faults: barnix.iso tests/fault_probe.elf
 	python3 tests/fault_test.py
+
+.PHONY: test-stop
+test-stop: barnix.iso tests/fault_probe.elf userland/signal-probe.elf
+	python3 tests/stop_test.py
+
+test-timer: barnix.iso
+	python3 tests/timer_irq_test.py
 
 .PHONY: test-usb-hid test-usb-xhci
 test-usb-hid:
@@ -873,7 +922,7 @@ test-bulk-fs:
 # =========================
 CFLAGS64 = -O2 -m64 -Ikernel/arch/x86_64 -mcmodel=small -mno-red-zone -mgeneral-regs-only -ffreestanding -nostdlib -fno-pie -fno-pic -fno-stack-protector -U_FORTIFY_SOURCE -fno-asynchronous-unwind-tables -Wall -Wextra $(WERROR) $(INCLUDES) -MMD -MP
 LDFLAGS64 = -m elf_x86_64 -z max-page-size=0x1000 -T kernel/arch/x86_64/linker.ld
-OBJS64 = build/x86_64/boot.o build/x86_64/cpu_entry.o build/x86_64/cpu.o build/x86_64/stage0.o
+OBJS64 = build/x86_64/boot.o build/x86_64/cpu_entry.o build/x86_64/cpu.o build/x86_64/memory64.o build/x86_64/stage0.o
 
 build/x86_64/%.o: kernel/arch/x86_64/%.S makefile
 	@mkdir -p $(@D)

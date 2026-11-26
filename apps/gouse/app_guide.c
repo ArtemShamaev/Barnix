@@ -76,6 +76,6 @@ static void event(GWindow *w, GEvent *e)
         if (e->code == BGX_KEY_LEFT && s->page > 0) s->page--;
     }
 }
-const GApp app_guide = {"Barnix Guide", "Help for Barnix, development and Wi-Fi", ICON_DOCUMENT,
+const GApp app_guide = {"Barnix Guide", "Help for Barnix, development and Wi-Fi", ICON_GUIDE,
                         620, 360, 400, 260, APP_RESIZABLE | APP_SINGLE, 0, 0, sizeof(State),
                         0, event, 0, paint, 0};

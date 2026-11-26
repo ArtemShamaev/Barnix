@@ -29,7 +29,26 @@ int net_resolve(const char *host, unsigned int *address);
 int net_info(BarnixNetInfo *info);
 int net_ping_host(unsigned int address, unsigned int *milliseconds);
 void net_random(void *out, unsigned int length);
+/* bnm debug (Wi-Fi bring-up): answers the developer's computer by UDP
+ * broadcast for about milliseconds; net_debug_stop when bnm ends. */
+int net_debug(unsigned int milliseconds);
+void net_debug_stop(void);
 void net_reset(void);   /* program exit: drop its connections */
+unsigned int net_in_use(void);   /* connections in use, a bit each */
+void net_reset_except(unsigned int keep);   /* the same, keeping these */
+
+/* Linux sockets (kernel/linux/linux_net.c): the network up (DHCP), TCP
+ * without waiting, UDP datagrams in and out, the DNS server DHCP named. */
+void net_tcp_init(void);
+int net_ensure(void);
+int net_status(int handle, int *error);
+int net_send_some(int handle, const void *data, unsigned int length);
+void net_shutdown(int handle);
+int net_ends(int handle, unsigned int *local_port, unsigned int *remote, unsigned int *remote_port);
+int net_udp_send(unsigned int destination, unsigned int source_port, unsigned int port, const void *data, unsigned int length);
+extern void (*net_udp_hook)(unsigned int source, unsigned int source_port, unsigned int port,
+                            const unsigned char *data, unsigned int length);
+unsigned int net_dns_server(void);
 
 /* Shared by net.c and net_tcp.c */
 unsigned int net_ms(void);

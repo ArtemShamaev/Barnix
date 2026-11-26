@@ -115,7 +115,8 @@ fclose(f);</code></pre>
 <ul>
 <li>динамические библиотеки (<code>.so</code>) и <code>dlopen</code>;</li>
 <li>потоки работают ограниченно, сети через сокеты Linux нет (для сети и графики — <a href="barnix.html">Barnix API</a>);</li>
-<li>одновременно живут до 3 процессов (<code>fork</code>, <code>system</code>).</li>
+<li>одновременно живут до 8 процессов (<code>fork</code>, <code>system</code>);</li>
+<li>обработчики сигналов не вызываются: <code>kill</code> и Ctrl+C просто завершают процесс (кроме игнорируемых сигналов).</li>
 </ul>
 <p>Окно, графика и звук в C — это <a href="barnix.html">нативные программы Barnix (BDK)</a>.</p>
 </main></body></html>

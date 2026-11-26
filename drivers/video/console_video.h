@@ -15,4 +15,9 @@ void console_blit(const unsigned short *cells);
 void console_video_cursor(int x, int y);
 void console_cursor_visible(int visible);
 unsigned char console_glyph_row(unsigned int code, unsigned int y);
+/* True color drawing for the boot screen (framebuffer consoles only, 0xRRGGBB);
+ * the next console_present draws the text console over all of it. */
+void console_fill(int x, int y, int w, int h, unsigned int rgb);
+void console_image(int x, int y, int w, int h, const unsigned int *argb, unsigned int background);
+void console_text_rgb(int x, int y, const char *text, unsigned int rgb, unsigned int background, int scale);
 #endif

@@ -7,6 +7,7 @@
 #include "smp.h"
 #include "app_abi.h"
 #include "linux_tss.h"
+#include "irq.h"
 
 extern void (*const fault_stubs[32])(void);
 extern void fault_double_entry(void);
@@ -15,7 +16,7 @@ extern uint64_t gdt_fault_tss_descriptor;
 
 #define FAULT_TSS_SELECTOR 0x38   /* GDT entry 7, see boot.S */
 
-static uint64_t idt[32];
+static uint64_t idt[256];
 static struct { uint16_t limit; uint32_t base; } __attribute__((packed)) idtr;
 static uint32_t double_tss[26] __attribute__((aligned(16)));   /* 32-bit TSS, 104 bytes */
 
@@ -58,6 +59,7 @@ void fault_init(void)
      * task register's TSS: give the boot processor a valid one now. */
     linux_tss_init();
     fault_fill_idt(idt, 0);
+    for (unsigned int v = 32; v < 256; v++) if (irq_gate_handler(v)) idt[v] = interrupt_gate(irq_gate_handler(v));
     idtr.limit = sizeof(idt) - 1;
     idtr.base = (uint32_t)(uintptr_t)idt;
     fault_load();
@@ -93,6 +95,11 @@ uint32_t fault_guard_enter(uint32_t image_end)
 void fault_guard_leave(uint32_t previous_cr0)
 {
     __asm__ volatile("mov %0, %%cr0" :: "r"(previous_cr0) : "memory");
+}
+
+void fault_set_gate(unsigned int vector, void (*handler)(void))
+{
+    idt[vector] = interrupt_gate(handler);
 }
 
 void fault_load(void)

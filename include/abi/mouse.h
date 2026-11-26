@@ -25,4 +25,7 @@ void mouse_init(void);
 void mouse_reset(void);
 int mouse_feed(unsigned char byte);
 void mouse_get(BarnixMouse *state);
+/* Physical PS/2 probe result for device diagnostics. */
+const char *mouse_ps2_status(void);
+unsigned int mouse_ps2_id(void);
 #endif

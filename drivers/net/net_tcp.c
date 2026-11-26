@@ -4,9 +4,12 @@
  * and acknowledged, so the peer resends them. */
 #include "net.h"
 #include "barnix.h"
+#include "memory.h"
 
 typedef unsigned char u8;
-#define CONNECTIONS 4
+/* 16 connections (Linux programs: a browser, git, pip at once), taken from
+ * kernel memory when the first one opens: they are too big for the bss. */
+#define CONNECTIONS 16
 #define RECV_SIZE (256U * 1024U)
 #define RECEIVE_SCALE 2U
 #define SEND_SIZE 32768U
@@ -20,7 +23,17 @@ typedef struct {
     unsigned int window_scaled, peer_scale;
     u8 recv[RECV_SIZE], send[SEND_SIZE];
 } Tcp;
-static Tcp connections[CONNECTIONS];
+static Tcp *connections;
+static int pool(void)
+{
+    if (!connections) connections = memory_kernel_alloc(CONNECTIONS * sizeof(Tcp));
+    if (!connections) return -1;
+    return 0;
+}
+void net_tcp_init(void)
+{
+    if (!pool()) for (int i = 0; i < CONNECTIONS; i++) connections[i].state = FREE;
+}
 static u8 segment[1500];
 
 static void put16(u8 *p, unsigned int v) { p[0] = (u8)(v >> 8); p[1] = (u8)v; }
@@ -73,6 +86,7 @@ static void output(Tcp *c, int force)
 }
 void tcp_timers(void)
 {
+    if (!connections) return;
     for (int i = 0; i < CONNECTIONS; i++) {
         Tcp *c = &connections[i];
         if ((c->state != OPEN && c->state != SYN_SENT) || c->snd_una == c->snd_nxt) continue;
@@ -97,6 +111,7 @@ void tcp_input(unsigned int source, const u8 *p, unsigned int length)
     unsigned int from = get16(p), to = get16(p + 2), sequence = get32(p + 4), ack = get32(p + 8);
     int flags = p[13];
     Tcp *c = 0;
+    if (!connections) return;
     for (int i = 0; i < CONNECTIONS; i++)
         if (connections[i].state != FREE && connections[i].remote == source &&
             connections[i].remote_port == from && connections[i].local_port == to) c = &connections[i];
@@ -159,7 +174,7 @@ void tcp_input(unsigned int source, const u8 *p, unsigned int length)
 
 static int handle_of(int handle, Tcp **out)
 {
-    if (handle < 0 || handle >= CONNECTIONS || connections[handle].state == FREE) return -1;
+    if (!connections || handle < 0 || handle >= CONNECTIONS || connections[handle].state == FREE) return -1;
     *out = &connections[handle];
     return 0;
 }
@@ -168,6 +183,10 @@ int net_open(const char *host, unsigned int port)
     unsigned int address;
     int problem = net_resolve(host, &address);
     if (problem) return problem;
+    if ((address >> 24) == 127 || !address) return BARNIX_NET_REFUSED;   /* no loopback interface */
+    problem = net_ensure();
+    if (problem) return problem;
+    if (pool()) return BARNIX_NET_BUSY;
     Tcp *c = 0;
     int handle = -1;
     for (int i = 0; i < CONNECTIONS && !c; i++) if (connections[i].state == FREE) { c = &connections[i]; handle = i; }
@@ -252,7 +271,56 @@ void net_close(int handle)
     }
     c->state = FREE;
 }
-void net_reset(void)
+/* For Linux sockets: 1 data or end to read, 2 room to write, 4 closed or
+ * failed (error in *error), 8 still connecting. */
+int net_status(int handle, int *error)
 {
-    for (int i = 0; i < CONNECTIONS; i++) connections[i].state = FREE;
+    Tcp *c;
+    if (handle_of(handle, &c)) return 4;
+    int flags = 0;
+    if (c->recv_count || c->fin_received) flags |= 1;
+    if (c->state == OPEN && !c->fin_queued && c->send_count < SEND_SIZE) flags |= 2;
+    if (c->state == CLOSED) { flags |= 5; if (error) *error = c->error; }
+    if (c->state == SYN_SENT) flags |= 8;
+    return flags;
+}
+/* As much as fits now: bytes queued, 0 when the buffer is full, -1 closed. */
+int net_send_some(int handle, const void *data, unsigned int length)
+{
+    Tcp *c;
+    if (handle_of(handle, &c) || c->state != OPEN || c->fin_queued) return -1;
+    unsigned int room = SEND_SIZE - c->send_count, part = length < room ? length : room;
+    const u8 *p = data;
+    for (unsigned int i = 0; i < part; i++) c->send[(c->send_start + c->send_count + i) % SEND_SIZE] = p[i];
+    c->send_count += part;
+    output(c, 0);
+    return (int)part;
+}
+void net_shutdown(int handle)
+{
+    Tcp *c;
+    if (handle_of(handle, &c) || c->state != OPEN) return;
+    c->fin_queued = 1;
+    output(c, 0);
+}
+int net_ends(int handle, unsigned int *local_port, unsigned int *remote, unsigned int *remote_port)
+{
+    Tcp *c;
+    if (handle_of(handle, &c)) return -1;
+    *local_port = c->local_port; *remote = c->remote; *remote_port = c->remote_port;
+    return 0;
+}
+void net_reset(void) { net_reset_except(0); }
+/* Connections in use (a bit each): a Barnix program run by a Linux process
+ * gives back its own ones only, the processes' sockets stay. */
+unsigned int net_in_use(void)
+{
+    unsigned int mask = 0;
+    if (connections) for (int i = 0; i < CONNECTIONS; i++) if (connections[i].state != FREE) mask |= 1U << i;
+    return mask;
+}
+void net_reset_except(unsigned int keep)
+{
+    if (connections) for (int i = 0; i < CONNECTIONS; i++) if (!(keep & 1U << i)) connections[i].state = FREE;
+    if (!keep) net_debug_stop();
 }

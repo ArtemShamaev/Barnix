@@ -14,4 +14,6 @@ int switch_user(const char *user, const char *password);
 int account_create(const char *user, const char *password);
 int set_file_permissions(const char *path, const char *spec, const char *password);
 void permissions_restore(const char *user);
+int permissions_linux_accounts(char *passwd, unsigned int passwd_size, char *group, unsigned int group_size,
+                               const char *shell);
 #endif

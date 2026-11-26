@@ -1,5 +1,5 @@
 /* Extended memory for native programs and video. Everything below 32 MiB is
- * the kernel, the program arena and Linux task snapshots. Above it, GRUB
+ * the kernel, the program arena and Linux process pages. Above it, GRUB
  * modules (the live ext2 image and Setup payloads) and the Multiboot tables
  * stay reserved; the largest remaining usable RAM range is handed out. */
 #include "memory.h"
@@ -101,10 +101,34 @@ int memory_low_free(unsigned int start, unsigned int bytes)
 /* While a native program holds memory_app(), its block (and the nested
  * arena below it) start at app_floor: kernel blocks must stay below. */
 static unsigned int app_floor, nested_base, nested_bytes;
+/* Linux programs linked at a fixed address (0x08048000) own these virtual
+ * addresses while they run, hiding the same physical RAM from the kernel's
+ * identity map. Kernel blocks never go there; the RAM skipped over is given
+ * to Linux processes' pages instead (memory_linux_spare). */
+#define LINUX_WINDOW_START 0x08000000U
+#define LINUX_WINDOW_END 0x0C000000U
+static unsigned int spare_base, spare_bytes;
+int memory_linux_spare(unsigned int *base, unsigned int *bytes)
+{
+    if (!spare_bytes) return -1;
+    *base = spare_base; *bytes = spare_bytes;
+    spare_bytes = 0;
+    return 0;
+}
+int memory_app_in_linux_window(void)
+{
+    return app_floor && app_floor < LINUX_WINDOW_END && region_end > LINUX_WINDOW_START;
+}
 void *memory_kernel_alloc(unsigned int bytes)
 {
     bytes = (bytes + 4095U) & ~4095U;
     unsigned int end = app_floor ? app_floor : region_end;
+    if (kernel_top && kernel_top < LINUX_WINDOW_END && kernel_top + bytes > LINUX_WINDOW_START &&
+        !app_floor && !spare_bytes && !spare_base && region_end > LINUX_WINDOW_END &&
+        bytes <= region_end - LINUX_WINDOW_END) {
+        spare_base = kernel_top; spare_bytes = LINUX_WINDOW_END - kernel_top;
+        kernel_top = LINUX_WINDOW_END;
+    }
     if (!kernel_top || kernel_top > end || bytes > end - kernel_top) return 0;
     void *block = (void *)(uintptr_t)kernel_top;
     kernel_top += bytes;
@@ -137,6 +161,8 @@ int memory_kernel_fit(void **block, unsigned int *capacity, unsigned int bytes)
 }
 
 unsigned int memory_available(void) { return kernel_top ? region_end - kernel_top : 0; }
+/* RAM Barnix uses: the low 32 MiB and the extended range (/proc/meminfo). */
+unsigned int memory_total(void) { return kernel_top ? region_end - region_base + MEMORY_FLOOR : 0; }
 
 static unsigned int nested_reserve(unsigned int available)
 {
@@ -146,13 +172,13 @@ static unsigned int nested_reserve(unsigned int available)
            available >= (128U << 20) ? (64U << 20) :
            available >= (64U << 20) ? (32U << 20) : 0;
 }
-void *memory_app_keep(unsigned int *bytes, unsigned int keep)
+static void *app_block(unsigned int *bytes, unsigned int keep, int nested)
 {
     if (!bytes) return 0;
     unsigned int available = memory_available();
     if (keep > available) keep = available;
     available -= keep;
-    unsigned int reserved = nested_reserve(available);
+    unsigned int reserved = nested ? nested_reserve(available) : 0;
     available -= reserved;
     if (*bytes > 0xfffff000U) *bytes = 0xfffff000U;
     if (*bytes) *bytes = (*bytes + 4095U) & ~4095U;
@@ -163,7 +189,11 @@ void *memory_app_keep(unsigned int *bytes, unsigned int keep)
     memset((void *)(uintptr_t)(app_floor + reserved), 0, *bytes);
     return (void *)(uintptr_t)(app_floor + reserved);
 }
-void *memory_app(unsigned int *bytes) { return memory_app_keep(bytes, 0); }
+void *memory_app_keep(unsigned int *bytes, unsigned int keep) { return app_block(bytes, keep, 1); }
+/* The same without the nested arena, for a program that never calls run()
+ * (BJVM): memory_nested() then returns 0. */
+void *memory_app_alone(unsigned int *bytes) { return app_block(bytes, 0, 0); }
+void *memory_app(unsigned int *bytes) { return app_block(bytes, 0, 1); }
 void memory_app_release(void) { app_floor = nested_base = nested_bytes = 0; }
 
 void *memory_nested(unsigned int *bytes)

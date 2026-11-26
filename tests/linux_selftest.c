@@ -11,6 +11,43 @@ static void debug_number(unsigned int value)
     while (n) __asm__ volatile("outb %0, %1" : : "a"(bytes[--n]), "Nd"((unsigned short)0xe9));
     __asm__ volatile("outb %0, %1" : : "a"((unsigned char)'\n'), "Nd"((unsigned short)0xe9));
 }
+/* "linux-run": every line of /linux-run.txt is a command (words split at
+ * spaces); its exit status goes to the debug console as "[exit N]". */
+void linux_run_commands(void)
+{
+    static char script[16384];
+    int size = fs_read("/linux-run.txt", 0, script, sizeof(script) - 1);
+    if (size < 0) size = 0;
+    script[size] = 0;
+    for (char *line = script; *line;) {
+        char *end = line;
+        while (*end && *end != '\n') end++;
+        char saved = *end; *end = 0;
+        const char *argv[64]; int argc = 0;
+        for (char *q = line; *q && argc < 63;) {
+            while (*q == ' ') *q++ = 0;
+            if (!*q) break;
+            argv[argc++] = q;
+            while (*q && *q != ' ') q++;
+        }
+        if (argc) {
+            static const char note[] = "[run] ";
+            for (const char *q = note; *q; q++) __asm__ volatile("outb %0, %1" : : "a"(*q), "Nd"((unsigned short)0xe9));
+            for (const char *q = argv[0]; *q; q++) __asm__ volatile("outb %0, %1" : : "a"(*q), "Nd"((unsigned short)0xe9));
+            __asm__ volatile("outb %0, %1" : : "a"((unsigned char)'\n'), "Nd"((unsigned short)0xe9));
+            int status = -1;
+            int error = linux_run(argv[0], argc, argv, &status);
+            static const char text[] = "[exit ";
+            for (const char *q = text; *q; q++) __asm__ volatile("outb %0, %1" : : "a"(*q), "Nd"((unsigned short)0xe9));
+            if (error) { __asm__ volatile("outb %0, %1" : : "a"((unsigned char)'-'), "Nd"((unsigned short)0xe9)); status = -error; }
+            debug_number((unsigned int)status);
+        }
+        *end = saved;
+        line = *end ? end + 1 : end;
+    }
+    __asm__ volatile("outl %0, %1" : : "a"(0U), "Nd"((unsigned short)0xf4));
+    for (;;) __asm__ volatile("cli; hlt");
+}
 void linux_abi_selftest(int require_big_file, int require_gcc, int require_compile,
                         int require_libc, int require_stdlib_compile)
 {

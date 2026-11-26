@@ -1,9 +1,14 @@
 #include "lang.h"
 #include "disk.h"
 #include "wifi_iwl.h"
+#include "wifi_rtw8821ce.h"
+#include "wifi.h"
+#include "mouse.h"
 #include "barnix.h"
 #include "usb_storage.h"
 #include "storage_pci.h"
+#include "smp.h"
+#include "audio.h"
 
 #define ATA_DATA (ata_base + 0)
 #define ATA_SECCOUNT (ata_base + 2)
@@ -36,6 +41,13 @@ static int ata_unit;
 #define ata_base (ata_unit < 2 ? 0x1F0 : 0x170)
 #define ata_slave ((ata_unit & 1) << 4)
 static int is_ata(int id) { return id == DISK_ATA || (id >= 4 && id <= 6); }
+static void print_hex4(unsigned int value)
+{
+    char digits[5];
+    for (int i = 0; i < 4; i++) digits[i] = "0123456789abcdef"[(value >> (12 - 4 * i)) & 15];
+    digits[4] = 0;
+    print(WHITE, digits);
+}
 static int ata_id(int unit) { return unit ? unit + 3 : DISK_ATA; }
 static void ata_use(int id) { ata_unit = id == DISK_ATA ? 0 : id - 3; }
 static const char *usb_names[USB_STORAGE_MAX] = {"usb0", "usb1", "usb2", "usb3", "usb4", "usb5", "usb6", "usb7", "usb8", "usb9", "usb10", "usb11", "usb12", "usb13", "usb14", "usb15", "usb16", "usb17", "usb18", "usb19", "usb20", "usb21", "usb22", "usb23", "usb24", "usb25", "usb26", "usb27", "usb28", "usb29", "usb30", "usb31", "usb32", "usb33", "usb34", "usb35", "usb36", "usb37", "usb38", "usb39", "usb40", "usb41", "usb42", "usb43", "usb44", "usb45", "usb46", "usb47"};
@@ -341,6 +353,17 @@ static int ata_write(unsigned int lba, const void *buffer, unsigned int count)
     return (inb(ATA_STATUS) & 0x21) ? -1 : 0;
 }
 
+/* The live filesystem may lie where a Linux program linked at a fixed
+ * address hides physical RAM (linux_memory.c): copied with paging off. */
+int linux_memory_shadows(unsigned int start, unsigned int bytes) __attribute__((weak));
+void linux_memory_physical_copy(void *to, const void *from, unsigned int bytes, int from_physical) __attribute__((weak));
+static void ram_copy(void *to, const void *from, unsigned int bytes, int reading)
+{
+    const void *ram = reading ? from : to;
+    if (linux_memory_shadows && linux_memory_shadows((unsigned int)(uintptr_t)ram, bytes))
+        linux_memory_physical_copy(to, from, bytes, reading);
+    else memcpy(to, from, (int)bytes);
+}
 static int raw_read(int id, unsigned int lba, void *buffer, unsigned int count)
 {
     if (id >= DISK_PCI_BASE) return storage_pci_read(id - DISK_PCI_BASE, lba, buffer, count);
@@ -351,7 +374,7 @@ static int raw_read(int id, unsigned int lba, void *buffer, unsigned int count)
         return ata_read(lba, buffer, count);
     }
     if (id == DISK_RAM && ram_ready && lba < ram_sectors && count <= ram_sectors - lba)
-    { memcpy(buffer, ram_disk[lba], count * 512); return 0; }
+    { ram_copy(buffer, ram_disk[lba], count * 512, 1); return 0; }
     return -1;
 }
 static unsigned int little32(const unsigned char *p)
@@ -492,7 +515,7 @@ int disk_write_many(unsigned int lba, const void *buffer, unsigned int count)
     }
     if (selected.id != DISK_RAM || selected.offset >= ram_sectors ||
         lba >= ram_sectors - selected.offset || count > ram_sectors - selected.offset - lba) return -1;
-    memcpy(ram_disk[lba + selected.offset], buffer, count * 512); return 0;
+    ram_copy(ram_disk[lba + selected.offset], buffer, count * 512, 0); return 0;
 }
 int disk_write(unsigned int lba, const void *buffer) { return disk_write_many(lba, buffer, 1); }
 int disk_flush(void)
@@ -543,6 +566,40 @@ void disk_list(void)
     DiskSelection previous = selected;
     int count = disk_device_count();
     usb_storage_diagnostics();
+    print(WHITE, "CPU workers: "); print_uint(WHITE, smp_cpus()); println(WHITE, "");
+    unsigned int leaf, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(leaf), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000000U), "c"(0));
+    if (leaf >= 0x80000004U) {
+        char brand[49];
+        for (unsigned int i = 0; i < 3; i++) {
+            unsigned int words[4];
+            __asm__ volatile("cpuid" : "=a"(words[0]), "=b"(words[1]), "=c"(words[2]), "=d"(words[3])
+                             : "a"(0x80000002U + i), "c"(0));
+            memcpy(brand + i * 16, words, 16);
+        }
+        brand[48] = 0;
+        const char *name = brand;
+        while (*name == ' ') name++;
+        print(WHITE, "CPU: "); println(WHITE, name);
+    }
+    char audio_name[64];
+    audio_device(audio_name, sizeof(audio_name));
+    print(WHITE, "audio: "); println(WHITE, audio_name);
+    for (unsigned int bus = 0; bus < 256; bus++)
+        for (unsigned int slot = 0; slot < 32; slot++) {
+            unsigned int base = bus << 16 | slot << 11;
+            unsigned int first = ata_pci_read(base, 0);
+            if ((first & 0xffff) == 0xffff) continue;
+            unsigned int functions = ata_pci_read(base, 12) & 0x800000 ? 8 : 1;
+            for (unsigned int fn = 0; fn < functions; fn++) {
+                unsigned int pci = base | fn << 8, id = ata_pci_read(pci, 0);
+                if ((id & 0xffff) == 0xffff || ata_pci_read(pci, 8) >> 24 != 3) continue;
+                print(WHITE, "display PCI: "); print_hex4(id & 0xffff);
+                print(WHITE, ":"); print_hex4(id >> 16); println(WHITE, "");
+                if (id == 0x174e10deU)
+                    println(YELLOW, "NVIDIA GeForce MX110 (GM108M): GPU acceleration unavailable");
+            }
+        }
     for (int i = 0; i < count; i++) if (!disk_select_raw(disk_device_name(i))) {
         print(WHITE, disk_name());
         if (is_ata(selected.id)) println(WHITE, " - ATA disk");
@@ -551,7 +608,22 @@ void disk_list(void)
         else { print(WHITE, " - "); println(WHITE, disk_type()); }
     }
     disk_restore(previous);
+    if (wifi_adapter()) {
+        print(WHITE, "wifi: "); print(WHITE, wifi_adapter());
+        if (wifi_pci_id()) {
+            print(WHITE, " ["); print_hex4(wifi_pci_id() & 0xffff);
+            print(WHITE, ":"); print_hex4(wifi_pci_id() >> 16);
+            print(WHITE, "]");
+        }
+        print(WHITE, " - "); println(wifi_ready() ? GREEN : YELLOW, wifi_status());
+    }
     wifi_iwl_report();
+    wifi_rtw8821ce_report();
+    print(WHITE, "PS/2 pointer: "); print(WHITE, mouse_ps2_status());
+    if (!strcmp(mouse_ps2_status(), "ready")) {
+        print(WHITE, " (ID "); print_uint(WHITE, mouse_ps2_id()); print(WHITE, ")");
+    }
+    println(WHITE, "");
 }
 void disk_info(void)
 {

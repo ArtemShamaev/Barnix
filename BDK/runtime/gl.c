@@ -227,9 +227,13 @@ static void matrix_changed(void)
         for (int i = 0; i < 16; i++) if (t[i] != (i % 5 ? 0.0f : 1.0f)) tex_identity[u] = 0;
     }
 }
+/* projection * modelview: one transform per vertex when the eye position is
+ * not needed (no lighting); fog takes only the eye's z (row 2 of modelview). */
+static float mvp[16];
 static void update_matrices(void)
 {
     const float *m = mv_stack[mv_top];
+    mul(mvp, proj_stack[proj_top], m);
     /* Normals use the inverse transpose of the upper 3x3: cofactors / det. */
     float a = m[0], b = m[4], c = m[8], d = m[1], e = m[5], f = m[9], g = m[2], h = m[6], i = m[10];
     float c00 = e * i - f * h, c01 = f * g - d * i, c02 = d * h - e * g;
@@ -596,10 +600,18 @@ static void make_vertex(GlVertex *v, float x, float y, float z, float w)
 {
     if (matrices_dirty) update_matrices();
     float obj[4] = {x, y, z, w}, eye[4];
-    transform(eye, mv_stack[mv_top], obj);
-    transform(v->clip, proj_stack[proj_top], eye);
-    if (S.enables & E_LIGHTING) light_vertex(eye, v->col);
-    else copy4(v->col, S.color[0], S.color[1], S.color[2], S.color[3]);
+    if (S.enables & E_LIGHTING) {
+        transform(eye, mv_stack[mv_top], obj);
+        transform(v->clip, proj_stack[proj_top], eye);
+        light_vertex(eye, v->col);
+    } else {
+        transform(v->clip, mvp, obj);
+        if (S.enables & E_FOG) {
+            const float *m = mv_stack[mv_top];
+            eye[2] = m[2] * x + m[6] * y + m[10] * z + m[14] * w;
+        }
+        copy4(v->col, S.color[0], S.color[1], S.color[2], S.color[3]);
+    }
     for (int u = 0; u < UNITS; u++) {
         const float *tc = S.tex[u];
         if (tex_identity[u]) {

@@ -28,6 +28,7 @@ SECTIONS
         *(COMMON)
         *(.bss*)
     }
+    kernel_end = .;
     ASSERT(. <= 0x01000000, "Kernel overlaps application arena")
     /DISCARD/ : { *(.eh_frame) *(.note.gnu.property) *(.comment) }
 }

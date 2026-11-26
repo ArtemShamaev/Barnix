@@ -19,7 +19,7 @@ typedef struct {
 #define BARNIX_SOUND_CARD 2
 
 void audio_init(void);
-/* Refills the output buffer; called from frame and input polling. */
+/* Refills the output buffer; called from the timer and foreground polling. */
 void audio_update(void);
 /* Stops every clip and the speaker (program exit). */
 void audio_reset(void);

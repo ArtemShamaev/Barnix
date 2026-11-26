@@ -116,6 +116,24 @@ int fs_file_info(const char *name, FsFileInfo *info) {
     char local[PATH_CAP]; if (route(name, local, 0) < 0) return -1;
     return ext_file_info(local, info);
 }
+int fs_link_info(const char *name, FsFileInfo *info) {
+    if (!info || (!check_permission(name, 'r') && !check_permission(name, 'w') &&
+                  !check_permission(name, 'x'))) return -13;
+    if (!namespace_active) return ext_link_info(name, info);
+    char local[PATH_CAP]; if (route(name, local, 0) < 0) return -1;
+    return ext_link_info(local, info);
+}
+int fs_readlink(const char *name, char *out, unsigned int capacity) {
+    if (!namespace_active) return ext_readlink(name, out, capacity);
+    char local[PATH_CAP]; if (route(name, local, 0) < 0) return -2;
+    return ext_readlink(local, out, capacity);
+}
+int fs_symlink(const char *target, const char *name) {
+    if (!check_permission(name, 'w')) return -13;
+    namespace_start();
+    char local[PATH_CAP]; if (route(name, local, 1) < 0) return -1;
+    return ext_symlink(target, local);
+}
 int fs_chmod(const char *name, unsigned int mode) {
     if (!check_permission(name, 'w')) return -13;
     if (!namespace_active) return ext_chmod(name, mode);
@@ -225,11 +243,12 @@ int fs_mv(const char *source, const char *dest) {
     char src[PATH_CAP], dst[PATH_CAP];
     if (route(source, src, 1) < 0) return -1;
     unsigned int parent = cwd;
-    if (route(dest, dst, 1) < 0 || cwd != parent) return -1;
+    if (route(dest, dst, 1) < 0) return -1;
+    unsigned int target = cwd;   /* another folder: ext_move */
     if(permissions_move_commit())return -1;
     /* Publishing ACLs changes the cached directory; select the source again. */
     if(route(source,src,1)<0)return -1;
-    int result=ext_mv(src,dst);
+    int result=target==parent?ext_mv(src,dst):ext_move(parent,src,target,dst);
     if(!result)permissions_move_finish();
     return result;
 }

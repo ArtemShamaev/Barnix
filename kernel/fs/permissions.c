@@ -94,12 +94,20 @@ int check_permission(const char *name, char mode) {
     char path[PATH_CAP], home[64];
     namespace_start();
     if (normalize(name, path)) return 0;
+    /* Hardware firmware is public data; drivers may be probed from a
+     * non-root shell (for example, `devices`). */
+    if (beneath(path, "/lib/firmware")) return mode == 'r' || mode == 'x';
     /* Public certificates for HTTPS are readable by everyone. */
     if (beneath(path, "/etc/ssl")) return mode == 'r' || mode == 'x';
     /* So is the brm package database (which programs are installed). */
     if (beneath(path, "/etc/brm")) return mode == 'r' || mode == 'x';
-    /* Credentials and ACL metadata cannot be delegated. */
-    if (beneath(path, "/etc")) return 0;
+    /* Credentials and ACL metadata cannot be delegated or read; the rest of
+     * /etc (settings of Linux programs: fish, bash, nsswitch) is readable. */
+    if (beneath(path, "/etc/userpasswd.cfg") || beneath(path, "/etc/access.cfg") ||
+        beneath(path, "/etc/shadow") || beneath(path, "/etc/gshadow")) return 0;
+    if (beneath(path, "/etc")) return mode == 'r' || mode == 'x';
+    /* Libraries and the program loader of Linux programs (/lib/ld-linux.so.2). */
+    if (beneath(path, "/lib")) return mode == 'r' || mode == 'x';
     strcpy(home, "/home/"); strcat(home, current_user);
     int allowed = beneath(path, home) || (mode == 'x' && (beneath(path, "/usr/bin") || beneath(path, "/bin")));
     if (mode == 'x' && (!strcmp(path, "/") || !strcmp(path, "/home") || !strcmp(path, "/usr"))) allowed = 1;
@@ -287,6 +295,37 @@ void permissions_move_finish(void) {
     permission_internal++;
     fs_write("/etc/access.cfg",renamed_acl,strlen(renamed_acl));
     permission_internal--;renamed_acl_needed=0;
+}
+/* /etc/passwd and /etc/group as Linux programs read them, from Barnix's
+ * accounts: root is 0, the others 1000, 1001... in the order they were made. */
+int permissions_linux_accounts(char *passwd, unsigned int passwd_size, char *group, unsigned int group_size,
+                               const char *shell) {
+    char data[4096];
+    if (passwd_size < 128 || group_size < 64) return -1;
+    strcpy(passwd, "root:x:0:0:root:/home/root:"); strcat(passwd, shell); strcat(passwd, "\n");
+    strcpy(group, "root:x:0:\nusers:x:100:\n");
+    if (private_read("/etc/userpasswd.cfg", data, sizeof(data)) < 0) return 0;
+    unsigned int uid = 1000;
+    for (char *p = data; *p;) {
+        char *name = p; while (*p && *p != ':' && *p != '\n') p++;
+        if (*p != ':') break;
+        *p++ = 0;
+        if (strcmp(name, "root") && valid_user(name)) {
+            char number[12], *q = number + 11; unsigned int v = uid++;
+            *q = 0; do { *--q = (char)('0' + v % 10); v /= 10; } while (v);
+            if (strlen(passwd) + 2 * strlen(name) + strlen(shell) + 40 < passwd_size) {
+                strcat(passwd, name); strcat(passwd, ":x:"); strcat(passwd, q); strcat(passwd, ":"); strcat(passwd, q);
+                strcat(passwd, ":"); strcat(passwd, name); strcat(passwd, ":/home/"); strcat(passwd, name);
+                strcat(passwd, ":"); strcat(passwd, shell); strcat(passwd, "\n");
+            }
+            if (strlen(group) + strlen(name) + 20 < group_size) {
+                strcat(group, name); strcat(group, ":x:"); strcat(group, q); strcat(group, ":\n");
+            }
+        }
+        while (*p && *p != '\n') p++;
+        if (*p) p++;
+    }
+    return 0;
 }
 unsigned int permissions_uid(void) {
     if(permissions_root())return 0;

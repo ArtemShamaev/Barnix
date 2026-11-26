@@ -3,13 +3,16 @@
  * BarnixRepo builds one.
  *
  * index2 (brm 2): name|version|file|size|sha256|description|description.ru|
- *                 category|flags|installed KiB|files
+ *                 category|flags|installed KiB|files[|depends]
+ *                 depends: packages installed first, comma-separated (Linux
+ *                 programs from Debian and their libraries)
  * index  (brm 1): the first seven fields, programs only.
  *
  * A package file is either one program (.elf, installed as /usr/bin/NAME)
  * or a bundle (.bpz): blocks of [raw size][packed size][raw deflate data]
  * after "BPZ1", which unpack to a BPK1 stream of files
- * ([u16 path length][u32 mode][u32 size][path][data]... [0][0][0]). Bundles
+ * ([u16 path length][u32 mode][u32 size][path][data]... [0][0][0]; mode
+ * 0120777: a symbolic link, data is its target). Bundles
  * are unpacked while they download, so GCC's 180 MB need little memory.
  * Flags: "base" (part of Barnix: may replace system files, preinstalled
  * ones are listed in /etc/brm/base.d), "essential" (cannot be removed).
@@ -24,21 +27,21 @@
 
 #define DEFAULT_REPO "https://raw.githubusercontent.com/ArtemShamaev/BarnixRepo/main"
 #define ELF_LIMIT (64U * 1024U * 1024U)
-#define MAX_PACKAGES 384
-#define INDEX_LIMIT (192U * 1024U)
-#define LOCAL_LIMIT 65536U
+#define MAX_PACKAGES 512
+#define INDEX_LIMIT (320U * 1024U)
+#define LOCAL_LIMIT 262144U
 #define BLOCK_RAW (1U << 20)
 #define BLOCK_PACKED (BLOCK_RAW + BLOCK_RAW / 8 + 4096)
 #define FILES_LIMIT (512U * 1024U)
 enum { BASE = 1, ESSENTIAL = 2 };
 
 typedef struct {
-    char name[24], version[32], file[96], sha[65], description[100], description_ru[160], category[16];
+    char name[40], version[40], file[120], sha[65], description[100], description_ru[160], category[16], depends[240];
     unsigned int size, installed, flags, files;
 } Package;
 static Package repo[MAX_PACKAGES], local[MAX_PACKAGES];
 static int repo_count, local_count, repo_loaded;
-static int noconfirm, needed, russian;
+static int noconfirm, needed, russian, overwrite;
 static char repo_url[256];
 static unsigned char *memory;          /* everything brm got from the kernel */
 static unsigned int memory_size;
@@ -107,9 +110,9 @@ static int valid_name(const char *s)
     unsigned int n = 0;
     for (; s[n]; n++) {
         char c = s[n];
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '+')) return 0;
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '+' || (c == '.' && n))) return 0;
     }
-    return n > 0 && n <= 22;
+    return n > 0 && n <= 38;
 }
 static int ends_with(const char *s, const char *suffix)
 {
@@ -154,10 +157,10 @@ static unsigned int parse_flags(const char *text)
  * [|category|flags]. */
 static int parse(char *text, Package *p, int repository)
 {
-    char *part[11];
+    char *part[12];
     int count = 0;
     part[count++] = text;
-    for (char *c = text; *c && count < 11; c++) if (*c == '|') { *c = 0; part[count++] = c + 1; }
+    for (char *c = text; *c && count < 12; c++) if (*c == '|') { *c = 0; part[count++] = c + 1; }
     for (unsigned int i = 0; i < sizeof(*p); i++) ((unsigned char *)p)[i] = 0;
     if (count < (repository ? 7 : 2)) return -1;
     copy(p->name, part[0], sizeof(p->name));
@@ -173,6 +176,7 @@ static int parse(char *text, Package *p, int repository)
         if (count > 8) p->flags = parse_flags(part[8]);
         p->installed = count > 9 ? to_number(part[9]) : (p->size + 1023) / 1024;
         p->files = count > 10 ? to_number(part[10]) : 1;
+        if (count > 11) copy(p->depends, part[11], sizeof(p->depends));
         if (len(p->sha) != 64 || !p->size) return -1;
         if (!is_bundle(p) && p->size > ELF_LIMIT) return -1;
     } else {
@@ -485,6 +489,7 @@ static struct {
     unsigned int packed_used, raw_size, packed_size, stage, bpz_seen, bpk_seen;
     unsigned char header[10]; unsigned int header_used;
     char path[260]; unsigned int path_length, path_used, mode, remaining, written;
+    char target[260]; unsigned int target_used;   /* a symbolic link's */
     char *list; unsigned int list_used;   /* the files written so far */
     unsigned int files, received;
     char last_dir[260];
@@ -519,12 +524,16 @@ static int make_parents(const char *path)
 static int entry_begin(void)
 {
     const char *path = bz.path;
+    int link = bz.mode == 0120777;
     if (path[0] != '/' || contains_ci(path, "/../") || contains_ci(path, "/./") || ends_with(path, "/..") ||
-        (bz.mode != 0100644 && bz.mode != 0100755)) return bundle_fail("unsafe file in the package: ", path);
-    if (exists(path) && !(bz.package->flags & BASE) && !listed(bz.old_files, path))
+        (bz.mode != 0100644 && bz.mode != 0100755 && !link) || (link && bz.remaining >= sizeof(bz.target)))
+        return bundle_fail("unsafe file in the package: ", path);
+    if (link && (barnix->version < 15 || !barnix->symlink)) return bundle_fail("this Barnix is too old for the package: ", path);
+    if (exists(path) && !(bz.package->flags & BASE) && !listed(bz.old_files, path) && !listed(bz.list, path))
         return bundle_fail("file conflict, it exists in the system: ", path);
     if (make_parents(path)) return bundle_fail("cannot make the folder for ", path);
-    if (barnix->write(path, "", 0)) return bundle_fail("cannot write ", path);
+    if (link) { barnix->rm(path); bz.target_used = 0; }   /* a link of the old version */
+    else if (barnix->write(path, "", 0)) return bundle_fail("cannot write ", path);
     unsigned int n = len(path);
     if (bz.list_used + n + 2 >= FILES_LIMIT) return bundle_fail("the package has too many files", 0);
     copy(bz.list + bz.list_used, path, n + 1);
@@ -535,6 +544,11 @@ static int entry_begin(void)
 }
 static int entry_end(void)
 {
+    if (bz.mode == 0120777) {
+        bz.target[bz.target_used] = 0;
+        if (barnix->symlink(bz.target, bz.path)) return bundle_fail("cannot make the link ", bz.path);
+        return 0;
+    }
     if ((bz.mode & 0111) && make_executable(bz.path)) return bundle_fail("cannot make it executable: ", bz.path);
     return 0;
 }
@@ -567,7 +581,9 @@ static int bpk_feed(const unsigned char *data, unsigned int length)
             if (!bz.remaining) { if (entry_end()) return 1; bz.stage = 0; }
         } else {   /* data */
             unsigned int take = length < bz.remaining ? length : bz.remaining;
-            if (barnix->append(bz.path, (const char *)data, (int)take)) return bundle_fail("cannot write ", bz.path);
+            if (bz.mode == 0120777) {
+                for (unsigned int i = 0; i < take; i++) bz.target[bz.target_used++] = (char)data[i];
+            } else if (barnix->append(bz.path, (const char *)data, (int)take)) return bundle_fail("cannot write ", bz.path);
             data += take; length -= take; bz.remaining -= take;
             if (!bz.remaining) { if (entry_end()) return 1; bz.stage = 0; }
         }
@@ -624,7 +640,7 @@ static void remove_listed(const char *list, const char *keep)
         unsigned int n = 0;
         while (p[n] && p[n] != '\n' && n + 1 < sizeof(path)) { path[n] = p[n]; n++; }
         path[n] = 0;
-        if (path[0] == '/' && (!keep || !listed(keep, path)) && exists(path)) barnix->rm(path);
+        if (path[0] == '/' && (!keep || !listed(keep, path))) barnix->rm(path);   /* links too, even dangling */
         while (*p && *p != '\n') p++;
         if (*p) p++;
     }
@@ -667,10 +683,42 @@ static int install_bundle(const Package *p, const char *url)
     print(15, "    "); number(15, bz.files); line(15, T(" files"));
     return remember(p);
 }
-static int install(const char *const *names, int count, int upgrade_only)
+#include "brm_debian.inc"
+
+/* The asked packages with what they depend on (not installed yet) first. */
+static const char *wanted[MAX_PACKAGES], *visiting[64];
+static int wanted_count;
+/* Debian's libraries may need each other (libc6 and libgcc-s1): a package
+ * already on the path is not followed again. */
+static int want(const char *name, int asked, int depth)
+{
+    Package *p = find(repo, repo_count, name);
+    if (!p) return error(asked ? "target not found: " : "a dependency is not in the repository: ", name);
+    for (int i = 0; i < wanted_count; i++) if (same(wanted[i], p->name)) return 0;
+    if (!asked && find(local, local_count, p->name)) return 0;
+    for (int i = 0; i < depth; i++) if (same(visiting[i], p->name)) return 0;
+    if (depth >= 64) return error("dependencies go too deep: ", name);
+    visiting[depth] = p->name;
+    char depend[40];
+    for (const char *d = p->depends; *d;) {
+        unsigned int n = 0;
+        while (*d && *d != ',') { if (n + 1 < sizeof(depend)) depend[n++] = *d; d++; }
+        depend[n] = 0;
+        if (*d) d++;
+        if (n && want(depend, 0, depth + 1)) return 1;
+    }
+    if (wanted_count == MAX_PACKAGES) return error("too many packages", 0);
+    wanted[wanted_count++] = p->name;
+    return 0;
+}
+static int install(const char *const *asked, int asked_count, int upgrade_only)
 {
     if (need_root() || ensure_repo()) return 1;
     load_local();
+    wanted_count = 0;
+    for (int i = 0; i < asked_count; i++) if (want(asked[i], 1, 0)) return 1;
+    const char *const *names = wanted;
+    int count = wanted_count;
     Package *targets[MAX_PACKAGES];
     int n = 0;
     unsigned int total = 0, installed = 0;
@@ -768,8 +816,10 @@ static int upgrade(void)
         Package *p = find(repo, repo_count, local[i].name);
         if (p && version_compare(local[i].version, p->version) < 0) names[n++] = local[i].name;
     }
-    if (!n) { line(15, T(" there is nothing to do")); return 0; }
-    return install(names, n, 1);
+    int failed = n ? install(names, n, 1) : 0;
+    if (debian_upgrade()) failed = 1;
+    if (!n && !failed) line(15, T(" there is nothing to do"));
+    return failed;
 }
 static int remove_packages(const char *const *names, int count)
 {
@@ -994,7 +1044,10 @@ static int usage(void)
     line(15, T("    brm -Ql NAME       the files of an installed package"));
     line(15, T("    brm -U FILE.elf    install a program file"));
     line(15, T("    brm set-repo URL   choose the repository; brm repo shows it"));
-    line(15, T("options: --noconfirm (do not ask), --needed (skip up-to-date)"));
+    line(15, T("    debian/NAME        any Debian 13 (i386) package, with what it needs:"));
+    line(15, T("                       sudo brm -S debian/htop, brm -Ss debian/editor"));
+    line(15, T("options: --noconfirm (do not ask), --needed (skip up-to-date),"));
+    line(15, T("         --overwrite (a Debian package replaces Barnix's command of that name)"));
     line(15, T("In Happy Gouse the same is in BarnStore."));
     return 0;
 }
@@ -1017,6 +1070,7 @@ int main(int argc, const char *const *argv)
     for (int i = 1; i < argc; i++) {
         if (same(argv[i], "--noconfirm")) noconfirm = 1;
         else if (same(argv[i], "--needed")) needed = 1;
+        else if (same(argv[i], "--overwrite")) overwrite = 1;   /* Debian packages may replace system files */
         else if (same(argv[i], "-h") || same(argv[i], "--help")) return usage();
         else if (same(argv[i], "-V") || same(argv[i], "--version")) { line(15, "brm 2.0 - Barnix Repository Manager"); return 0; }
         else if (argv[i][0] == '-' && !operation) operation = argv[i] + 1;
@@ -1049,12 +1103,24 @@ int main(int argc, const char *const *argv)
             line(15, T("Removed the downloaded package list."));
             return 0;
         }
-        if (y) { if (need_root() || sync_databases()) return 1; }
-        if (s) return search(count ? targets[0] : "", 0);
+        if (y) {
+            int debian_word = count == 1 && same(targets[0], "debian");
+            if (debian_word) count = 0;
+            if (need_root() || sync_databases()) return 1;
+            if ((debian_word || exists(DEBIAN_INDEX)) && debian_sync()) return 1;
+        }
+        if (s) return count && is_debian(targets[0]) ? debian_search(targets[0] + 7, 0) : search(count ? targets[0] : "", 0);
+        if (i && count && is_debian(targets[0])) return debian_search(targets[0] + 7, 1);
         if (i) return count ? info(targets, count, 0) : error("no targets specified", 0);
         if (l) return list_repo();
         if (u) return upgrade();
-        if (count) return install(targets, count, 0);
+        if (count) {
+            const char *ours[64], *theirs[64];
+            int n_ours = 0, n_theirs = 0;
+            for (int k = 0; k < count; k++) { if (is_debian(targets[k])) theirs[n_theirs++] = targets[k]; else ours[n_ours++] = targets[k]; }
+            if (n_ours && install(ours, n_ours, 0)) return 1;
+            return n_theirs ? debian_install(theirs, n_theirs, 0) : 0;
+        }
         return y ? 0 : error("no targets specified (use -h for help)", 0);
     case 'R':
         return count ? remove_packages(targets, count) : error("no targets specified (use -h for help)", 0);

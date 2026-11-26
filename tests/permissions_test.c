@@ -14,10 +14,15 @@ int main(int argc,char **argv) {
     char data[4096];int n=fs_read("/etc/userpasswd.cfg",0,data,4095);CHECK(n>0);data[n]=0;
     CHECK(strstr(data,"$bx1$")!=NULL);CHECK(strstr(data,"alicepw")==NULL);
     CHECK(!fs_mkdir("/bin"));CHECK(!fs_write("/bin/test","test",4));
+    CHECK(!fs_mkdir("/lib"));CHECK(!fs_mkdir("/lib/firmware"));
+    CHECK(!fs_write("/lib/firmware/radio.bin","fw",2));
     CHECK(!set_file_permissions("/bin/test","alice=x",""));
     CHECK(!fs_write("/home/alice/locked","secret",6));
     CHECK(!set_file_permissions("/home/alice/locked","alice=r","unlock"));
     CHECK(!switch_user("alice",""));CHECK(!permissions_root());CHECK(permissions_uid()==1000);
+    CHECK(fs_size("/lib/firmware/radio.bin")==2);
+    CHECK(fs_read("/lib/firmware/radio.bin",0,data,2)==2);
+    CHECK(fs_write("/lib/firmware/radio.bin","x",1)==-13);
     CHECK(!fs_write("mine","hello",5));CHECK(fs_size("/home/alice/mine")==5);
     CHECK(fs_write("/etc/userpasswd.cfg","x",1)==-13);
     CHECK(fs_append("/etc/userpasswd.cfg","x",1)==-13);

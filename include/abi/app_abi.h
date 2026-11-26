@@ -5,7 +5,7 @@
 #include "keyboard.h"
 #include "audio.h"
 #include "netinfo.h"
-#define BARNIX_APP_ABI 14U
+#define BARNIX_APP_ABI 15U
 #define APP_LOAD_MIN 0x01000000U
 #define APP_STACK_TOP 0x01400000U
 #define APP_STACK_SIZE 0x00010000U
@@ -154,6 +154,12 @@ typedef struct {
     int (*sudo)(const char *password);
     /* Free KiB and free file slots (inodes) of the disk that holds path. */
     int (*disk_space)(const char *path, unsigned int *free_kib, unsigned int *free_files);
+    /* bnm debug (Wi-Fi bring-up): answers the developer's computer by UDP
+     * broadcast for about milliseconds; 0 stops. 0 or a BARNIX_NET_* error. */
+    int (*net_debug)(unsigned int milliseconds);
+    /* ABI 15: a symbolic link path -> target (Linux programs' packages:
+     * libraries, /lib/ld-linux.so.2). 0, or -13 without the right to write. */
+    int (*symlink)(const char *target, const char *path);
 
 } BarnixAPI;
 

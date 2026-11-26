@@ -238,6 +238,20 @@ int main(int argc, const char *const *argv)
         barnix->println(12, "no reply");
         return 1;
     }
-    barnix->puts("usage: bnm [status] | internet | connect [WIFI [PASSWORD]] | get-networks | off | test-ping [HOST] | resolve HOST");
+    if (argc == 2 && same(argv[1], "debug")) {
+        /* Wi-Fi bring-up: the developer's computer reads reports and sends
+         * commands over the network instead of the screen being retyped. */
+        BarnixNetInfo info;
+        if (barnix->net_info(&info) || (info.state != 1 && info.state != 2))
+            return fail("not connected: first run bnm connect WIFI PASSWORD, then bnm debug");
+        barnix->println(15, "Remote Wi-Fi debugging: reports go to the developer's computer. Press any key to stop.");
+        int result = 0;
+        while (!barnix->poll_key() && !(result = barnix->net_debug(200))) {}
+        barnix->net_debug(0);
+        if (result) return failed("Remote debugging stopped: ", result);
+        barnix->println(15, "Remote debugging stopped.");
+        return 0;
+    }
+    barnix->puts("usage: bnm [status] | internet | connect [WIFI [PASSWORD]] | get-networks | off | test-ping [HOST] | resolve HOST | debug");
     return 1;
 }

@@ -1,3 +1,4 @@
+#include "version.h"
 #include "lang.h"
 #include "barnix.h"
 #include "elf.h"
@@ -32,33 +33,39 @@ static void secret_input(char *out, int capacity, const char *prompt) {
 static void do_login(void) {
     char user[MAX_USERNAME],password[MAX_PASSWORD],confirm[MAX_PASSWORD];
     if(fs_size("/etc/userpasswd.cfg")<0) {
-        println(YELLOW,"First start: create root and your personal account.");
+        println(YELLOW,tr("First start: create root and your personal account."));
         do {
-            secret_input(password,sizeof(password),"New root password: ");
-            secret_input(confirm,sizeof(confirm),"Repeat root password: ");
+            secret_input(password,sizeof(password),tr("New root password: "));
+            secret_input(confirm,sizeof(confirm),tr("Repeat root password: "));
         } while(!*password || strcmp(password,confirm) || account_create("root",password));
         for(;;) {
-            input(user,sizeof(user),"New username: ");
-            secret_input(password,sizeof(password),"New user password: ");
-            secret_input(confirm,sizeof(confirm),"Repeat user password: ");
+            input(user,sizeof(user),tr("New username: "));
+            secret_input(password,sizeof(password),tr("New user password: "));
+            secret_input(confirm,sizeof(confirm),tr("Repeat user password: "));
             if(strcmp(user,"root") && !strcmp(password,confirm) && !account_create(user,password))break;
-            println(RED,"Invalid or duplicate username, empty password, or passwords differ.");
+            println(RED,tr("Invalid or duplicate username, empty password, or passwords differ."));
         }
         fs_sync();
     }
     for(;;) {
-        input(user,sizeof(user),"Login: ");
-        secret_input(password,sizeof(password),"Password: ");
+        input(user,sizeof(user),tr("Login: "));
+        secret_input(password,sizeof(password),tr("Password: "));
         if(!authenticate_user(user,password) && !switch_user(user,password))break;
-        println(RED,"Login failed. Try again.");system_sound(SYSTEM_SOUND_ERROR);
+        println(RED,tr("Login failed. Try again."));system_sound(SYSTEM_SOUND_ERROR);
     }
     memset(password,0,sizeof(password));memset(confirm,0,sizeof(confirm));
     input_history_clear();clear();settings_load();
-    print(GREEN,"Welcome, ");println(GREEN,get_current_user());
+    print(GREEN,tr("Welcome, "));println(GREEN,get_current_user());
     system_sound(SYSTEM_SOUND_START);
 }
 extern const unsigned char bssh_runner_start[], bssh_runner_end[];
 
+/* How a command ended: quiet grey when it went well, red otherwise. */
+static void report(const char *what, int value, int failed)
+{
+    int color = failed || value ? RED : DARK_GREY;
+    print(color, what); print_int(color, value); println(color, "");
+}
 static void execute(int argc, const char *const *argv)
 {
     if (plan.compound) {
@@ -66,23 +73,21 @@ static void execute(int argc, const char *const *argv)
         int status;
         int error = linux_run_image(bssh_runner_start, bssh_runner_end - bssh_runner_start, 2, args, &status);
         console_finish_line();
-        print(error ? RED : GREEN, error ? "Linux load error: " : tr("program exited: "));
-        print_int(error ? RED : GREEN, error ? error : status);
-        println(WHITE, "");
+        report(error ? tr("Linux load error: ") : tr("program exited: "), error ? error : status, error != 0);
         return;
     }
     if(!strcmp(argv[0],"su")||!strcmp(argv[0],"sudo")||!strcmp(argv[0],"useradd")) {
         /* Commands live in /usr/bin (and /bin still names them): an ACL on either denies. */
         char path[48];strcpy(path,"/usr/bin/");strcat(path,argv[0]);
-        if(!check_permission(path,'x')||!check_permission(path+4,'x')){println(RED,"Permission denied");return;}
+        if(!check_permission(path,'x')||!check_permission(path+4,'x')){println(RED,tr("Permission denied"));return;}
     }
     if (!strcmp(argv[0],"su")) {
         if(argc>2 || session_depth==8){println(RED,"su [USER] (maximum 8 nested sessions)");return;}
         strcpy(sessions[session_depth].user,get_current_user());
         fs_getcwd(sessions[session_depth].cwd,sizeof(sessions[session_depth].cwd));
         char password[MAX_PASSWORD]="";
-        if(!permissions_root())secret_input(password,sizeof(password),"Password: ");
-        if(switch_user(argc==2?argv[1]:"root",password)){println(RED,"Authentication failed");system_sound(SYSTEM_SOUND_ERROR);}
+        if(!permissions_root())secret_input(password,sizeof(password),tr("Password: "));
+        if(switch_user(argc==2?argv[1]:"root",password)){println(RED,tr("Authentication failed"));system_sound(SYSTEM_SOUND_ERROR);}
         else {session_depth++;input_history_clear();clear();settings_load();}
         memset(password,0,sizeof(password));return;
     }
@@ -93,7 +98,7 @@ static void execute(int argc, const char *const *argv)
         strcpy(previous,get_current_user());fs_getcwd(cwd,sizeof(cwd));
         if(!permissions_root()) {
             secret_input(password,sizeof(password),"[sudo] root password: ");
-            if(authenticate_user("root",password)){memset(password,0,sizeof(password));println(RED,"Authentication failed");system_sound(SYSTEM_SOUND_ERROR);return;}
+            if(authenticate_user("root",password)){memset(password,0,sizeof(password));println(RED,tr("Authentication failed"));system_sound(SYSTEM_SOUND_ERROR);return;}
         }
         memset(password,0,sizeof(password));permissions_restore("root");
         execute(argc-1,argv+1);
@@ -104,8 +109,8 @@ static void execute(int argc, const char *const *argv)
         char password[MAX_PASSWORD],confirm[MAX_PASSWORD];
         secret_input(password,sizeof(password),"New password: ");
         secret_input(confirm,sizeof(confirm),"Repeat password: ");
-        if(strcmp(password,confirm) || account_create(argv[1],password))println(RED,"Cannot create user");
-        else println(GREEN,"User created");
+        if(strcmp(password,confirm) || account_create(argv[1],password))println(RED,tr("Cannot create user"));
+        else println(GREEN,tr("User created"));
         memset(password,0,sizeof(password));memset(confirm,0,sizeof(confirm));return;
     }
     if (!strcmp(argv[0],"exit") || !strcmp(argv[0],"logout")) {
@@ -118,7 +123,7 @@ static void execute(int argc, const char *const *argv)
     if (!strcmp(argv[0], "sounds")) {
         if (argc == 2 && (!strcmp(argv[1], "on") || !strcmp(argv[1], "off"))) {
             char path[96]; user_config_path("sounds.cfg", path);
-            if (fs_write(path, argv[1], strlen(argv[1]))) println(RED, "Cannot save user settings");
+            if (fs_write(path, argv[1], strlen(argv[1]))) println(RED, tr("Cannot save user settings"));
             system_sound_enable(argv[1][1] == 'n');
         } else if (argc != 1) { println(RED, "usage: sounds [on|off]"); return; }
         println(WHITE, system_sound_enabled() ? "Shell sounds are on" : "Shell sounds are off");
@@ -129,9 +134,7 @@ static void execute(int argc, const char *const *argv)
         int status;
         int error = linux_run(argv[1], argc - 1, (const char *const *)(argv + 1), &status);
         console_finish_line();
-        print(error ? RED : GREEN, error ? "Linux load error: " : "Linux program exited: ");
-        print_int(error ? RED : GREEN, error ? error : status);
-        println(WHITE, "");
+        report(error ? tr("Linux load error: ") : tr("Linux program exited: "), error ? error : status, error != 0);
         return;
     }
     char path[MAX_CMD + 10];
@@ -146,7 +149,7 @@ static void execute(int argc, const char *const *argv)
     int status;
     if (elf_run(name, argc, (const char *const *)argv, &status) == 0) {
         console_finish_line();
-        print(GREEN, tr("program exited: ")); print_int(GREEN, status); println(GREEN, "");
+        report(tr("program exited: "), status, 0);
     }
 }
 
@@ -173,7 +176,7 @@ void bssh_main(void)
     // Perform login
     do_login();
 
-    banner(tr("Barnix Shell v0.3"));
+    banner(tr("Barnix Shell " BARNIX_VERSION));
 
     while (1)
     {

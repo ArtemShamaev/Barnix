@@ -23,10 +23,14 @@ int engine_chmod(const char *name, unsigned int mode);
 int engine_append(const char *name, const char *data, int size);
 int engine_cp(const char *source, const char *destination);
 int engine_mv(const char *source, const char *destination);
+int engine_move(unsigned int from, const char *source, unsigned int to, const char *destination);
 int engine_rmdir(const char *name);
 int engine_sync(void);
 int engine_is_dir(const char *name);
 int engine_getdents(const char *name, void *buffer, unsigned int capacity, unsigned int *position);
+int engine_link_info(const char *name, FsFileInfo *info);
+int engine_readlink(const char *name, char *out, unsigned int capacity);
+int engine_symlink(const char *target, const char *name);
 #include "barnix.h"
 #include "disk.h"
 
@@ -46,6 +50,7 @@ int engine_getdents(const char *name, void *buffer, unsigned int capacity, unsig
 #define ROOT_INO 2U
 #define FILE_MODE 0x8000
 #define DIR_MODE 0x4000
+#define LINK_MODE 0xA000
 #define MAX_FILE FS_MAX_FILE_SIZE
 #define MAX_NAME 255
 
@@ -347,18 +352,36 @@ static int name_equal(unsigned char *e, const char *name)
 { return (int)e[6] == strlen(name) && strncmp((char *)e + 8, name, e[6]) == 0; }
 static int lookup(unsigned int dir, const char *name, unsigned char **found);
 
-/* Resolve a simple absolute or relative path.  This is intentionally small,
- * but is enough for ELF programs stored below /bin. */
-static int lookup_path(const char *path)
+/* The target of a symbolic link: in the inode itself when short (a "fast"
+ * link, no blocks), else in its first data block. Length, or -1. */
+static int link_target(unsigned char *node, char *out, unsigned int capacity)
+{
+    unsigned int size = get32(node + 4);
+    if (!size || size >= capacity || size >= BLOCK_SIZE) return -1;
+    if (!get32(node + 28) && size < 60) memcpy(out, node + 40, size);
+    else {
+        unsigned int b = get32(node + 40);
+        if (!data_block(b)) return -1;
+        memcpy(out, block(b), size);
+    }
+    out[size] = 0;
+    return (int)size;
+}
+/* Resolve an absolute or relative path. Symbolic links on the way are
+ * followed (at most 8), the last component only with follow_last. */
+static int resolve_path(const char *path, int follow_last)
 {
     if (!path || !*path) return -1;
-    unsigned int dir = path[0] == '/' ? ROOT_INO : cwd;
-    const char *p = path;
-    while (*p == '/') p++;
-    if (!*p) return dir;
+    static char work[1024], target[1024];
+    if ((unsigned int)strlen(path) >= sizeof(work)) return -1;
+    strcpy(work, path);
+    unsigned int dir = work[0] == '/' ? ROOT_INO : cwd, links = 0;
+    const char *p = work;
     char part[MAX_NAME + 1];
-    while (*p)
+    for (;;)
     {
+        while (*p == '/') p++;
+        if (!*p) return dir;
         unsigned int n = 0;
         while (*p && *p != '/')
         {
@@ -371,11 +394,22 @@ static int lookup_path(const char *path)
         else if (!strcmp(part, "..")) child = lookup(dir, "..", NULL);
         else child = lookup(dir, part, NULL);
         if (child <= 0) return -1;
-        dir = child;
+        unsigned char *node = inode(child);
         while (*p == '/') p++;
+        if (node && kind(node) == LINK_MODE && (*p || follow_last))
+        {
+            int length = link_target(node, target, sizeof(target));
+            if (++links > 8 || length < 0 || (unsigned int)length + 1 + (unsigned int)strlen(p) >= sizeof(work)) return -1;
+            if (*p) { target[length] = '/'; strcpy(target + length + 1, p); }
+            strcpy(work, target);
+            p = work;
+            if (*p == '/') dir = ROOT_INO;   /* else relative to the link's folder */
+            continue;
+        }
+        dir = child;
     }
-    return dir;
 }
+static int lookup_path(const char *path) { return resolve_path(path, 1); }
 
 /* Returns inode, -1 for absent name, -2 for an unsupported/corrupt directory. */
 static int lookup(unsigned int dir, const char *name, unsigned char **found)
@@ -410,7 +444,7 @@ static void entry_set(unsigned char *e, unsigned int ino, unsigned int len,
 {
     memset(e, 0, len);
     put32(e, ino); put16(e + 4, len); e[6] = strlen(name);
-    e[7] = filetype ? (type == DIR_MODE ? 2 : 1) : 0;
+    e[7] = filetype ? (type == DIR_MODE ? 2 : type == LINK_MODE ? 7 : 1) : 0;
     memcpy(e + 8, name, e[6]);
 }
 static unsigned int allocate(int is_inode)
@@ -606,6 +640,14 @@ int engine_init(void)
     return 0;
 }
 
+/* Times of new and written files: the real-time clock (rtc.c, absent in the
+ * host tests), else the volume's last-write time. */
+extern unsigned int rtc_unix_time(void) __attribute__((weak));
+static unsigned int now(void)
+{
+    unsigned int seconds = rtc_unix_time ? rtc_unix_time() : 0;
+    return seconds ? seconds : get32(SB + 48);
+}
 static int create(const char *name, int type)
 {
     if (!valid_name(name) || lookup(cwd, name, NULL) != -1) return -1;
@@ -614,9 +656,7 @@ static int create(const char *name, int type)
     unsigned char *node = inode(n);
     put16(node, type | (type == DIR_MODE ? 0755 : 0644));
     put16(node + 26, type == DIR_MODE ? 2 : 1);
-    /* Until Barnix has a clock, inherit the volume's last-write timestamp. */
-    put32(node + 8, get32(SB + 48)); put32(node + 12, get32(SB + 48));
-    put32(node + 16, get32(SB + 48));
+    put32(node + 8, now()); put32(node + 12, now()); put32(node + 16, now());
     if (type == DIR_MODE)
     {
         unsigned int b = allocate(0);
@@ -770,6 +810,7 @@ static int write_range(unsigned char *node, unsigned int offset, const char *dat
         offset += chunk; data += chunk; size -= chunk;
     }
     if (offset > get32(node + 4)) put32(node + 4, offset);
+    put32(node + 12, now()); put32(node + 16, now());   /* changed, modified */
     return 0;
 }
 static int write_file(const char *name, const char *data, int size)
@@ -943,7 +984,8 @@ int engine_getdents(const char *name, void *buffer, unsigned int capacity, unsig
                 put32(out, get32(e)); put32(out + 4, current); put16(out + 8, reclen);
                 unsigned char *child = inode(get32(e));
                 out[reclen - 1] = child && kind(child) == DIR_MODE ? 4 :
-                                  child && kind(child) == FILE_MODE ? 8 : 0;
+                                  child && kind(child) == FILE_MODE ? 8 :
+                                  child && kind(child) == LINK_MODE ? 10 : 0;
                 memcpy(out + 10, e + 8, name_len); out[10 + name_len] = 0; written += reclen; index++;
             }
             off += get16(e + 4);
@@ -1039,12 +1081,47 @@ int engine_mv(const char *source, const char *destination)
     put32(e, 0);
     return finish(insert(cwd, destination, n, kind(node)));
 }
+/* source in folder from becomes destination in folder to (mv into another
+ * folder, Linux rename). A folder keeps its contents; its ".." and both
+ * parents' link counts follow it. Never into itself. */
+int engine_move(unsigned int from, const char *source, unsigned int to, const char *destination)
+{
+    if (begin()) return -1;
+    unsigned char *e = NULL;
+    int n = lookup(from, source, &e);
+    unsigned char *node = n > 0 ? inode(n) : NULL;
+    if (!valid_name(source) || !valid_name(destination) || !node || n < (int)first_inode ||
+        (!supported(node, FILE_MODE) && !supported(node, DIR_MODE) && kind(node) != LINK_MODE) ||
+        lookup(to, destination, NULL) != -1) return finish(-1);
+    int type = kind(node), directory = type == DIR_MODE;
+    if (directory)
+        for (unsigned int at = to, depth = 0; at != ROOT_INO; depth++) {
+            int up = lookup(at, "..", NULL);
+            if (at == (unsigned int)n || depth == 256 || up <= 0) return finish(-1);
+            at = (unsigned int)up;
+        }
+    put32(e, 0);
+    if (insert(to, destination, (unsigned int)n, type)) return finish(-1);
+    if (directory) {
+        unsigned char *dots = NULL;
+        if (lookup((unsigned int)n, "..", &dots) <= 0) return finish(-1);
+        put32(dots, to);
+        unsigned char *old = inode(from);
+        put16(old + 26, get16(old + 26) - 1);
+        unsigned char *fresh = inode(to);
+        put16(fresh + 26, get16(fresh + 26) + 1);
+    }
+    return finish(0);
+}
 static int remove_node(const char *name, int type)
 {
     unsigned char *e = NULL;
     int n = lookup(cwd, name, &e);
     unsigned char *node = n > 0 ? inode(n) : NULL;
-    if (!valid_name(name) || n < (int)first_inode || !supported(node, type)) return -1;
+    int link = node && type == FILE_MODE && kind(node) == LINK_MODE;
+    if (!valid_name(name) || n < (int)first_inode || (!link && !supported(node, type))) return -1;
+    /* A fast link keeps its target where block pointers would be. */
+    if (link && !get32(node + 28)) memset(node + 40, 0, 60);
     if (type == DIR_MODE)
     {
         for (unsigned int i = 0; i < get32(node + 4) / BLOCK_SIZE; i++)
@@ -1233,12 +1310,10 @@ int engine_stat(const char *name)
     print(WHITE, tr("Bytes: ")); print_uint(WHITE, get32(node + 4)); println(WHITE, "");
     return 0;
 }
-int engine_file_info(const char *name, FsFileInfo *info)
+static int file_info(int number, FsFileInfo *info)
 {
-    if (!engine_ready() || !info) return -1;
-    int number = lookup_path(name);
     unsigned char *node = number > 0 ? inode(number) : NULL;
-    if (!node || (!supported(node, FILE_MODE) && !supported(node, DIR_MODE))) return -1;
+    if (!node || (kind(node) != LINK_MODE && !supported(node, FILE_MODE) && !supported(node, DIR_MODE))) return -1;
     info->inode = number;
     info->mode = get16(node);
     info->uid = get16(node + 2);
@@ -1250,6 +1325,53 @@ int engine_file_info(const char *name, FsFileInfo *info)
     info->links = get16(node + 26);
     info->blocks = get32(node + 28);
     return 0;
+}
+int engine_file_info(const char *name, FsFileInfo *info)
+{
+    if (!engine_ready() || !info) return -1;
+    return file_info(lookup_path(name), info);
+}
+/* As engine_file_info, but a link itself rather than its target (lstat). */
+int engine_link_info(const char *name, FsFileInfo *info)
+{
+    if (!engine_ready() || !info) return -1;
+    return file_info(resolve_path(name, 0), info);
+}
+int engine_readlink(const char *name, char *out, unsigned int capacity)
+{
+    if (!engine_ready() || !out) return -1;
+    int number = resolve_path(name, 0);
+    unsigned char *node = number > 0 ? inode(number) : NULL;
+    if (!node) return -2;
+    if (kind(node) != LINK_MODE) return -22;
+    static char target[BLOCK_SIZE + 1];
+    int length = link_target(node, target, sizeof(target));
+    if (length < 0) return -5;
+    if ((unsigned int)length > capacity) length = (int)capacity;
+    memcpy(out, target, length);   /* readlink does not add a terminating zero */
+    return length;
+}
+/* A link named name in the current folder (fs.c's cwd after route). */
+int engine_symlink(const char *target, const char *name)
+{
+    unsigned int length = target ? strlen(target) : 0;
+    if (!length || length >= BLOCK_SIZE || begin()) return -1;
+    if (!valid_name(name) || lookup(cwd, name, NULL) != -1) return finish(-1);
+    unsigned int n = allocate(1);
+    if (!n) return finish(-1);
+    unsigned char *node = inode(n);
+    put16(node, LINK_MODE | 0777);
+    put16(node + 26, 1);
+    put32(node + 8, now()); put32(node + 12, now()); put32(node + 16, now());
+    put32(node + 4, length);
+    if (length < 60) memcpy(node + 40, target, length);
+    else {
+        unsigned int b = allocate(0);
+        if (!b) return finish(-1);
+        memcpy(block(b), target, length);   /* allocate() zeroed it */
+        put32(node + 40, b); put32(node + 28, 2);
+    }
+    return finish(insert(cwd, name, n, LINK_MODE));
 }
 int engine_space(unsigned int *free_kib, unsigned int *free_files)
 {
@@ -1338,12 +1460,20 @@ int ext_cp(const char *source, const char *destination)
 { cache_reset(); int result = engine_cp(source, destination); if (cache_error) { mounted = 0; return -1; } return result; }
 int ext_mv(const char *source, const char *destination)
 { cache_reset(); int result = engine_mv(source, destination); if (cache_error) { mounted = 0; return -1; } return result; }
+int ext_move(unsigned int from, const char *source, unsigned int to, const char *destination)
+{ cache_reset(); int result = engine_move(from, source, to, destination); if (cache_error) { mounted = 0; return -1; } return result; }
 int ext_rmdir(const char *name)
 { cache_reset(); int result = engine_rmdir(name); if (cache_error) { mounted = 0; return -1; } return result; }
 int ext_sync(void)
 { cache_reset(); int result = engine_sync(); if (cache_error) { mounted = 0; return -1; } return result; }
 int ext_is_dir(const char *name)
 { cache_reset(); int result = engine_is_dir(name); if (cache_error) { mounted = 0; return 0; } return result; }
+int ext_link_info(const char *name, FsFileInfo *info)
+{ cache_reset(); int result = engine_link_info(name, info); if (cache_error) { mounted = 0; return -1; } return result; }
+int ext_readlink(const char *name, char *out, unsigned int capacity)
+{ cache_reset(); int result = engine_readlink(name, out, capacity); if (cache_error) { mounted = 0; return -1; } return result; }
+int ext_symlink(const char *target, const char *name)
+{ cache_reset(); int result = engine_symlink(target, name); if (cache_error) { mounted = 0; return -1; } return result; }
 int ext_getdents(const char *name, void *buffer, unsigned int capacity, unsigned int *position)
 { cache_reset(); int result = engine_getdents(name, buffer, capacity, position); if (cache_error) { mounted = 0; return -1; } return result; }
 #include "ext2_format.inc"

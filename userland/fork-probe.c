@@ -55,7 +55,16 @@ int main(int argc, const char *const *argv)
         int grandchild = CALL(fork, 0, 0, 0);
         CHECK(grandchild >= 0);
         if (!grandchild) {
-            if (argc == 3) CHECK(CALL(fork, 0, 0, 0) == -11);
+            if (argc == 3) {
+                /* Barnix runs 64 threads: a chain of forks from here
+                 * (the third) fills the table, and the last one is refused. */
+                int depth = 0, next;
+                while (!(next = CALL(fork, 0, 0, 0))) depth++;
+                if (next == -11) return depth ? depth : 23;
+                CHECK(next > 0 && CALL(waitpid, next, &status, 0) == next);
+                if (depth) return status >> 8;
+                CHECK(status >= (5 << 8) && (status & 0xff) == 0);
+            }
             return 23;
         }
         CHECK(CALL(waitpid, grandchild, &status, 0) == grandchild && status == (23 << 8));

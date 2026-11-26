@@ -31,7 +31,8 @@ SECTIONS
     {
         . += 0x00400000;
     }
-    /* Three process snapshots, separate from the running 16..20 MiB arena. */
+    /* With the 16..20 MiB arena: page tables and pages of Linux processes
+     * (linux_pages.c), free while no native program owns the arena. */
     .task_arena 0x01400000 (NOLOAD) :
     {
         . += 0x00c00000;
