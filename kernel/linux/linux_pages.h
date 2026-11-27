@@ -19,5 +19,6 @@ int linux_pages_release(void);
 /* A page (not zeroed) or 0. table: from the low arena only. */
 unsigned int linux_page_alloc(int table);
 void linux_page_free(unsigned int page);
+int linux_page_owned(unsigned int page);
 void linux_pages_usage(unsigned int *total, unsigned int *used);
 #endif

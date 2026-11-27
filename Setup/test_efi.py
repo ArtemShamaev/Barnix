@@ -5,6 +5,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+from PIL import Image
 from test_setup import Guest, debug, ROOT
 
 
@@ -27,11 +28,11 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').digest()
 
 
-for mode, platform in [('legacy', 'BIOS'), ('efi', 'UEFI')]:
-    report = subprocess.run(['xorriso', '-indev', str(ROOT / f'barnix-{mode}-setup.iso'),
-                             '-report_el_torito', 'plain'], check=True, capture_output=True, text=True)
-    entries = [line for line in (report.stdout + report.stderr).splitlines() if line.startswith('El Torito boot img')]
-    assert len(entries) == 1 and platform in entries[0], entries
+# One installer for both firmwares.
+report = subprocess.run(['xorriso', '-indev', str(ROOT / 'barnix-setup.iso'),
+                         '-report_el_torito', 'plain'], check=True, capture_output=True, text=True)
+entries = [line for line in (report.stdout + report.stderr).splitlines() if line.startswith('El Torito boot img')]
+assert len(entries) == 2 and 'BIOS' in entries[0] and 'UEFI' in entries[1], entries
 
 
 with tempfile.TemporaryDirectory(prefix='barnix-uefi-') as temporary:
@@ -91,6 +92,9 @@ with tempfile.TemporaryDirectory(prefix='barnix-uefi-') as temporary:
             guest.command('echo efi', 'efi')
             guest.screenshot('efi-shell.ppm')
             shutil.copyfile(directory / 'efi-shell.ppm', ROOT / 'Setup/build/efi-shell.ppm')
+            # The installed grub.cfg picks the kernel by platform: the Legacy
+            # kernel would run here too, but with a black GOP screen.
+            assert Image.open(directory / 'efi-shell.ppm').getbbox(), 'UEFI booted the Legacy kernel'
         finally:
             guest.close()
         print(f'UEFI disk boot without CD/NVRAM: {transport} passed', flush=True)

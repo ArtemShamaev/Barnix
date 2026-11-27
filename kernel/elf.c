@@ -206,6 +206,14 @@ static int run_once(const char *name, int argc, const char *const *argv, int *st
         }
         if (size < 0) { println(RED, tr("command not found: cannot read executable")); system_sound(SYSTEM_SOUND_ERROR); return -1; }
     }
+    if (size >= 2 && executable[0] == '#' && executable[1] == '!' && argc > 0 && argc < 64) {
+        /* a script (x, configure): its interpreter runs it, given the script's path */
+        const char *with_path[65];
+        with_path[0] = name;
+        for (int i = 1; i < argc; i++) with_path[i] = argv[i];
+        with_path[argc] = 0;
+        return linux_run_image(executable, size, argc, with_path, status);
+    }
     ElfPlan plan;
     const char *error = elf_validate(executable, size, &plan);
     if (error) { print(RED, "ELF: "); println(RED, error); return -1; }

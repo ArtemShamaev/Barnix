@@ -32,6 +32,11 @@ void fs_executable_path(char *path, unsigned int capacity);
 int fs_exec_check(const char *name);
 int fs_size(const char *name);
 int fs_read(const char *name, unsigned int offset, void *buffer, unsigned int size);
+/* A file opened for reading: found once, then read by inode. */
+typedef struct { int volume; unsigned int inode; } FsHandle;
+int fs_open_read(const char *name, FsHandle *handle);
+int fs_read_handle(const FsHandle *handle, unsigned int offset, void *buffer, unsigned int size);
+int fs_handle_size(const FsHandle *handle);
 void fs_ls(void);
 void fs_cat(const char *name);
 int fs_touch(const char *name);
@@ -49,6 +54,7 @@ int fs_stat(const char *name);
 int fs_append(const char *name, const char *data, int size);
 int fs_cp(const char *source, const char *destination);
 int fs_mv(const char *source, const char *destination);
+int fs_link(const char *existing, const char *name);   /* a hard link */
 int fs_rmdir(const char *name);
 int fs_sync(void);
 void fs_bulk_begin(void);

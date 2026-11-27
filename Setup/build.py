@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build separate Legacy BIOS and x64 UEFI installation LiveCDs (no loop devices)."""
+"""Build one installation LiveCD for Legacy BIOS and x64 UEFI (no loop devices)."""
 import json
 from pathlib import Path
 import shutil
@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SETUP = ROOT / 'Setup'
 BUILD = SETUP / 'build'
 PARTITION_LBA = 2048
-FS_SECTORS = 10240  # 5 MiB template; must match ROOT_SECTORS in wizard.c and ext2_import.inc
+FS_SECTORS = 12288  # 6 MiB template (both kernels); must match ROOT_SECTORS in wizard.c and ext2_import.inc
 IMAGE_SIZE = (PARTITION_LBA + FS_SECTORS) * 512
 sys.path.insert(0, str(ROOT / 'scripts'))
 from install_apps import install
@@ -41,7 +41,7 @@ def boot_prefix(directory):
         core_path = directory / f'core{slot}.img'
         run('grub-mkimage', '-O', 'i386-pc', '-o', core_path,
             '-p', f'(,msdos{slot + 1})/boot/grub', '-c', config,
-            'biosdisk', 'part_msdos', 'ext2', 'multiboot', 'probe', 'normal')
+            'biosdisk', 'part_msdos', 'ext2', 'multiboot', 'probe', 'normal', 'test')
         core = bytearray(core_path.read_bytes())
         sectors = (len(core) + 511) // 512
         if len(core) < 512 or sectors >= 511:
@@ -75,7 +75,7 @@ def efi_partition(directory):
     executable = directory / 'BOOTX64.EFI'
     run('grub-mkimage', '-O', 'x86_64-efi', '--compression=none', '-o', executable,
         '-p', '/EFI/BOOT', '-c', config, 'part_msdos', 'fat', 'ext2',
-        'normal', 'configfile', 'regexp', 'multiboot', 'probe', 'efi_gop',
+        'normal', 'configfile', 'regexp', 'multiboot', 'probe', 'test', 'efi_gop',
         'video', 'video_bochs', 'video_cirrus', 'echo', 'reboot')
     if b'msdos2' not in executable.read_bytes():
         raise ValueError('EFI image must expose the partition slot')
@@ -128,65 +128,80 @@ def main():
         temp = Path(temporary)
         prefix = boot_prefix(temp)
         efi_partition(temp)
-        for mode in ('legacy', 'efi'):
-            for profile in profiles[:1]:
-                fs = temp / (mode + '-' + profile['id'] + '.ext2')
-                with fs.open('wb') as stream:
-                    stream.truncate(FS_SECTORS * 512)
-                run('mke2fs', '-q', '-t', 'ext2', '-F', '-b', '1024', '-I', '128',
-                    '-N', '256', '-O', 'none,filetype', fs)
-                install(fs, selected[profile['id']])
-                install_nova(fs, ROOT / 'tools/nova/build/examples')
-                install_firmware(fs, only=('rtw8821c_fw.bin',))
-                debug(fs, 'mkdir /boot')
-                debug(fs, 'mkdir /boot/grub')
-                grub_config = temp / 'grub.cfg'
-                grub_config.write_text(('insmod efi_gop\nset gfxpayload=800x600x32,auto\n' if mode == 'efi' else '') +
-                                       'set timeout=0\nset default=0\nmenuentry "Barnix" {\n'
-                                       '  probe --set=boot_uuid --fs-uuid ($root)\n'
-                                       '  multiboot ($root)/boot/kernel.elf root_uuid=$boot_uuid\n'
-                                       '  boot\n}\n')
-                debug(fs, f'write "{grub_config}" /boot/grub/grub.cfg')
-                kernel = ROOT / ('kernel-efi.elf' if mode == 'efi' else 'kernel.elf')
-                debug(fs, f'write "{kernel}" /boot/kernel.elf')
-                for name, content in [('hostname', 'barnix\n'), ('install.cfg',
-                                      'PROFILE=' + profile['id'] + '\n')]:
-                    source = temp / name
-                    source.write_text(content)
-                    debug(fs, f'write "{source}" /etc/{name}')
-                run('e2fsck', '-fn', fs)
-                image = temp / (mode + '-' + profile['id'] + '.img')
-                image.write_bytes(prefix + fs.read_bytes())
-                image.replace(BUILD / image.name)
-            staging = temp / ('iso-' + mode)
-            boot = staging / 'boot'
-            (boot / 'grub').mkdir(parents=True)
-            shutil.copyfile(SETUP / ('kernel-efi.elf' if mode == 'efi' else 'kernel.elf'), boot / 'kernel.elf')
-            shutil.copyfile(ROOT / 'live-ext2.img', boot / 'live-ext2.img')
-            for profile in profiles[:1]:
-                shutil.copyfile(BUILD / (mode + '-' + profile['id'] + '.img'), boot / (profile['id'] + '.img'))
-            shutil.copyfile(BUILD / 'packages/sha256sums', boot / 'packages.sha256')
-            modules = '    module /boot/minimal.img minimal\n    module /boot/packages.sha256 checksums\n'
-            if mode == 'efi':
-                shutil.copyfile(BUILD / 'efi-esp.bin', boot / 'efi-esp.bin')
-                modules += '    module /boot/efi-esp.bin esp\n'
-            # No GCC here: 200 MiB took minutes to load from USB 2.0 sticks.
-            # barnix-*-setup-gcc.iso carries it for offline installs.
-            (boot / 'grub/grub.cfg').write_text(
-                'set timeout=1\nset default=0\n' +
-                ('insmod efi_gop\nset gfxpayload=800x600x32,auto\n' if mode == 'efi' else '') +
-                f'menuentry "Barnix {mode.upper()} Setup" {{\n'
-                '    multiboot /boot/kernel.elf live\n'
-                '    module /boot/live-ext2.img\n' + modules + '    boot\n}\n')
-            name = f'barnix-{mode}-setup.iso'
-            output = BUILD / name
-            platform = 'x86_64-efi' if mode == 'efi' else 'i386-pc'
-            run('grub-mkrescue', '-d', '/usr/lib/grub/' + platform, '-o', output, staging)
-            output.replace(ROOT / name)
-            print('Built ' + name)
-    obsolete = SETUP / 'barnix-setup.iso'
-    if obsolete.exists():
-        obsolete.unlink()
+        for profile in profiles[:1]:
+            fs = temp / (profile['id'] + '.ext2')
+            with fs.open('wb') as stream:
+                stream.truncate(FS_SECTORS * 512)
+            run('mke2fs', '-q', '-t', 'ext2', '-F', '-b', '1024', '-I', '128',
+                '-N', '256', '-O', 'none,filetype', fs)
+            install(fs, selected[profile['id']])
+            install_nova(fs, ROOT / 'tools/nova/build/examples')
+            install_firmware(fs, only=('rtw8821c_fw.bin',))
+            debug(fs, 'mkdir /boot')
+            debug(fs, 'mkdir /boot/grub')
+            # BIOS GRUB (MBR) and UEFI GRUB (ESP) both read this file.
+            grub_config = temp / 'grub.cfg'
+            grub_config.write_text('set timeout=0\nset default=0\n'
+                                   'if [ "$grub_platform" = "efi" ]; then\n'
+                                   '  insmod efi_gop\n  set gfxpayload=800x600x32,auto\n'
+                                   '  set barnix_kernel=/boot/kernel-efi.elf\n'
+                                   'else\n  set barnix_kernel=/boot/kernel.elf\nfi\n'
+                                   'menuentry "Barnix" {\n'
+                                   '  probe --set=boot_uuid --fs-uuid ($root)\n'
+                                   '  multiboot ($root)$barnix_kernel root_uuid=$boot_uuid\n'
+                                   '  boot\n}\n')
+            debug(fs, f'write "{grub_config}" /boot/grub/grub.cfg')
+            for kernel in ('kernel.elf', 'kernel-efi.elf'):
+                debug(fs, f'write "{ROOT / kernel}" /boot/{kernel}')
+            for name, content in [('hostname', 'barnix\n'), ('install.cfg',
+                                  'PROFILE=' + profile['id'] + '\n')]:
+                source = temp / name
+                source.write_text(content)
+                debug(fs, f'write "{source}" /etc/{name}')
+            run('e2fsck', '-fn', fs)
+            image = temp / (profile['id'] + '.img')
+            image.write_bytes(prefix + fs.read_bytes())
+            image.replace(BUILD / image.name)
+        staging = temp / 'iso'
+        write_iso(staging, profiles, [], 'Barnix Setup')
+        print('Built barnix-setup.iso')
+    # The separate Legacy and UEFI installers of earlier builds.
+    for name in ('barnix-legacy-setup.iso', 'barnix-efi-setup.iso', 'Setup/barnix-setup.iso'):
+        (ROOT / name).unlink(missing_ok=True)
+
+
+def write_iso(staging, profiles, extra, title, live=ROOT / 'live-ext2.img', name='barnix-setup.iso'):
+    """One LiveCD for both firmwares: GRUB picks the installer kernel by platform."""
+    boot = staging / 'boot'
+    (boot / 'grub').mkdir(parents=True)
+    shutil.copyfile(SETUP / 'kernel.elf', boot / 'kernel.elf')
+    shutil.copyfile(SETUP / 'kernel-efi.elf', boot / 'kernel-efi.elf')
+    shutil.copyfile(live, boot / 'live-ext2.img')
+    for profile in profiles[:1]:
+        source = BUILD / (profile['id'] + '.img')
+        if not source.is_file():
+            raise FileNotFoundError(f'{source}: run make setup-build first')
+        shutil.copyfile(source, boot / (profile['id'] + '.img'))
+    shutil.copyfile(BUILD / 'packages/sha256sums', boot / 'packages.sha256')
+    shutil.copyfile(BUILD / 'efi-esp.bin', boot / 'efi-esp.bin')
+    modules = ('    module /boot/minimal.img minimal\n    module /boot/packages.sha256 checksums\n'
+               '    module /boot/efi-esp.bin esp\n')
+    for path, module in extra:
+        shutil.copyfile(path, boot / path.name)
+        modules += f'    module /boot/{path.name} {module}\n'
+    (boot / 'grub/grub.cfg').write_text(
+        'set timeout=1\nset default=0\n'
+        'if [ "$grub_platform" = "efi" ]; then\n'
+        '    insmod efi_gop\n    set gfxpayload=800x600x32,auto\n'
+        '    set setup_kernel=/boot/kernel-efi.elf\n'
+        'else\n    set setup_kernel=/boot/kernel.elf\nfi\n'
+        f'menuentry "{title}" {{\n'
+        '    multiboot $setup_kernel live\n'
+        '    module /boot/live-ext2.img\n' + modules + '    boot\n}\n')
+    output = BUILD / name
+    # No -d: grub-mkrescue adds every installed platform (i386-pc and x86_64-efi).
+    run('grub-mkrescue', '-o', output, staging)
+    output.replace(ROOT / name)
 
 
 def header():
@@ -209,38 +224,13 @@ def gcc_iso():
     if not live.is_file():
         raise FileNotFoundError(live)
     with tempfile.TemporaryDirectory(prefix='gcc-iso-', dir=BUILD) as temporary:
-        temporary = Path(temporary)
-        for mode in ('legacy', 'efi'):
-            boot = temporary / mode / 'boot'
-            (boot / 'grub').mkdir(parents=True)
-            shutil.copyfile(SETUP / ('kernel-efi.elf' if mode == 'efi' else 'kernel.elf'), boot / 'kernel.elf')
-            shutil.copyfile(live, boot / 'live-ext2.img')
-            for profile in profiles[:1]:
-                source = BUILD / f'{mode}-{profile["id"]}.img'
-                if not source.is_file():
-                    raise FileNotFoundError(f'{source}: run make setup-build first')
-                shutil.copyfile(source, boot / f'{profile["id"]}.img')
-            shutil.copyfile(BUILD / 'packages/sha256sums', boot / 'packages.sha256')
-            modules = '    module /boot/minimal.img minimal\n    module /boot/packages.sha256 checksums\n'
-            if mode == 'efi':
-                shutil.copyfile(BUILD / 'efi-esp.bin', boot / 'efi-esp.bin')
-                modules += '    module /boot/efi-esp.bin esp\n'
-            shutil.copyfile(BUILD / 'packages/gcc.bpk', boot / 'gcc.bpk')
-            modules += '    module /boot/gcc.bpk gcc\n'
-            (boot / 'grub/grub.cfg').write_text(
-                'set timeout=1\nset default=0\n' +
-                ('insmod efi_gop\nset gfxpayload=800x600x32,auto\n' if mode == 'efi' else '') +
-                f'menuentry "Barnix {mode.upper()} Setup + GCC" {{\n'
-                '    multiboot /boot/kernel.elf live\n'
-                '    module /boot/live-ext2.img\n' + modules + '    boot\n}\n')
-            name = f'barnix-{mode}-setup-gcc.iso'
-            output = BUILD / name
-            run('grub-mkrescue', '-d', '/usr/lib/grub/' +
-                ('x86_64-efi' if mode == 'efi' else 'i386-pc'), '-o', output,
-                temporary / mode)
-            output.replace(ROOT / name)
-            print('Built ' + name)
-
+        # No GCC in barnix-setup.iso: 200 MiB took minutes to load from USB 2.0
+        # sticks. This one carries it for offline installs.
+        write_iso(Path(temporary) / 'iso', profiles, [(BUILD / 'packages/gcc.bpk', 'gcc')],
+                  'Barnix Setup + GCC', live=live, name='barnix-setup-gcc.iso')
+    for name in ('barnix-legacy-setup-gcc.iso', 'barnix-efi-setup-gcc.iso'):
+        (ROOT / name).unlink(missing_ok=True)
+    print('Built barnix-setup-gcc.iso')
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--header']:

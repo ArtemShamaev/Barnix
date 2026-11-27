@@ -8,6 +8,11 @@ int console_graphic_blit(const unsigned char *pixels);
 int console_display(unsigned int *width, unsigned int *height);
 int console_rgb_blit(const unsigned int *pixels, unsigned int width, unsigned int height);
 void console_present(void);
+/* /dev/fb0 for Linux programs: the console stays off the screen while held;
+ * the framebuffer's address, size, line length, bits and RGB shifts. */
+void console_hold(int on);
+int console_framebuffer(unsigned int *physical, unsigned int *width, unsigned int *height,
+                        unsigned int *pitch, unsigned int *bits, unsigned int *shifts);
 /* Window mode: separate cells, drawn by draw() on every change; 0 ends it. */
 void console_window(void (*draw)(const unsigned short *cells, int cursor));
 int console_windowed(void);

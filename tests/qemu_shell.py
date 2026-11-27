@@ -98,12 +98,28 @@ def run(disk, directory, commands, live_only=False, command_timeout=10, extra_di
             if keys:
                 time.sleep(2)
                 for key in keys:
+                    if key.startswith('sleep:'):   # a pause between keys (a program still starting)
+                        time.sleep(float(key[6:]))
+                        continue
+                    if key.startswith('shot:'):    # a screenshot (PPM) at this moment
+                        monitor(f'screendump {key[5:]}')
+                        time.sleep(0.5)
+                        continue
+                    if key.startswith('mon:'):     # a monitor command: mouse_move 40 20, mouse_button 1
+                        monitor(key[4:])
+                        time.sleep(0.2)
+                        continue
                     monitor(f'sendkey {key} 100')
                     time.sleep(0.2)
             # ATA flushes and software-emulated Linux tasks can take longer
             # than a fixed one-second delay. Wait for this command's prompt.
             deadline = time.monotonic() + command_timeout
+            # An optional fifth item: screenshots (seconds after Enter, PPM path).
+            shots = list(item[4]) if len(item) > 4 else []
+            started = time.monotonic()
             while True:
+                while shots and time.monotonic() - started >= shots[0][0]:
+                    monitor(f'screendump {shots.pop(0)[1]}')
                 text = screen()
                 marker = ('bssh> ' if prompt == 'bssh>' else '') + command
                 start = text.rfind(marker)

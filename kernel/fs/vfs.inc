@@ -134,6 +134,18 @@ int fs_symlink(const char *target, const char *name) {
     char local[PATH_CAP]; if (route(name, local, 1) < 0) return -1;
     return ext_symlink(target, local);
 }
+/* A hard link: name becomes another name of existing (same volume). */
+int fs_link(const char *existing, const char *name) {
+    if (!check_permission(existing, 'r') || !check_permission(name, 'w')) return -13;
+    namespace_start();
+    char src[PATH_CAP], dst[PATH_CAP];
+    int from_volume = route(existing, src, 1);
+    if (from_volume < 0) return -1;
+    unsigned int from = cwd;
+    int to_volume = route(name, dst, 1);
+    if (to_volume < 0 || to_volume != from_volume) return -1;
+    return ext_hardlink(from, src, cwd, dst);
+}
 int fs_chmod(const char *name, unsigned int mode) {
     if (!check_permission(name, 'w')) return -13;
     if (!namespace_active) return ext_chmod(name, mode);
@@ -169,6 +181,31 @@ int fs_read(const char *name, unsigned int offset, void *buffer, unsigned int si
     if (!namespace_active) return ext_read(name, offset, buffer, size);
     char local[PATH_CAP]; if (route(name, local, 0) < 0) return -1;
     return ext_read(local, offset, buffer, size);
+}
+/* A file found once (permission and path), then read by its inode: what
+ * Linux programs do with an open descriptor (thousands of small reads). */
+int fs_open_read(const char *name, FsHandle *handle)
+{
+    if (!check_permission(name, 'r')) return -13;
+    unsigned int size;
+    if (!namespace_active) { handle->volume = -1; handle->inode = ext_inode_of(name, &size); }
+    else {
+        char local[PATH_CAP];
+        handle->volume = route(name, local, 0);
+        if (handle->volume < 0) return -1;
+        handle->inode = ext_inode_of(local, &size);
+    }
+    return (int)handle->inode > 0 ? 0 : -1;
+}
+int fs_read_handle(const FsHandle *handle, unsigned int offset, void *buffer, unsigned int size)
+{
+    if (handle->volume >= 0 && (!namespace_active || activate(handle->volume))) return -1;
+    return ext_read_inode(handle->inode, offset, buffer, size);
+}
+int fs_handle_size(const FsHandle *handle)
+{
+    if (handle->volume >= 0 && (!namespace_active || activate(handle->volume))) return -1;
+    return ext_inode_size(handle->inode);
 }
 int fs_write_at(const char *name, unsigned int offset, const void *data,
                 unsigned int size, int append) {

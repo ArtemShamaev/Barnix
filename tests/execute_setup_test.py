@@ -15,17 +15,16 @@ from test_setup import Guest, debug
 def main():
     with tempfile.TemporaryDirectory(prefix='execute-efi-') as temporary:
         work=Path(temporary)
-        for firmware in ('legacy','efi'):
-            for profile in ('minimal','standard','complete'):
-                image=ROOT/f'Setup/build/{firmware}-{profile}.img'
-                template=image.read_bytes()
-                start=struct.unpack_from('<I',template,454)[0]*512
-                image=work/f'{firmware}-{profile}.ext2'
-                image.write_bytes(template[start:])
-                assert 'Mode:  0755' in debug(image,'stat /usr/bin/execute'), (firmware,profile)
-                extracted=work/f'{firmware}-{profile}-execute'
-                debug(image,f'dump /usr/bin/execute {extracted}')
-                assert extracted.read_bytes()==(ROOT/'apps/bin/execute').read_bytes()
+        # One template for both firmwares (the other profiles add packages).
+        for profile in ('minimal',):
+            template=(ROOT/f'Setup/build/{profile}.img').read_bytes()
+            start=struct.unpack_from('<I',template,454)[0]*512
+            image=work/f'{profile}.ext2'
+            image.write_bytes(template[start:])
+            assert 'Mode:  0755' in debug(image,'stat /usr/bin/execute'), profile
+            extracted=work/f'{profile}-execute'
+            debug(image,f'dump /usr/bin/execute {extracted}')
+            assert extracted.read_bytes()==(ROOT/'apps/bin/execute').read_bytes()
         target=work/'target.img'
         with target.open('wb') as f:f.truncate(96*1024*1024)
         guest=Guest(work,[target],efi=True)
@@ -33,6 +32,7 @@ def main():
             guest.expect('Welcome to Barnix Setup',60);guest.key('ret')
             guest.expect('Where should');guest.key('ret');guest.expect('Partitioning mode');guest.key('ret')
             guest.expect('Choose what to install');guest.key('ret') # default Standard
+            guest.expect('Network settings');guest.key('ret')
             guest.expect('Make this system yours');guest.key('ret');guest.accounts()
             guest.expect('Review and confirm');guest.type('disk1');guest.key('ret')
             guest.expect('Barnix is installed!',180)

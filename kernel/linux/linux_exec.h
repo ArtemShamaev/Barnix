@@ -16,6 +16,9 @@ void linux_syscall_set_exe(const char *path);
 void linux_syscall_set_cmdline(const char *arguments, unsigned int size);
 /* Whether fd of the running process is the terminal (a Barnix program's output). */
 int linux_files_terminal(unsigned int fd);
+void linux_screen_release(void);
+void linux_dsp_reset(void);
+int linux_dsp_active(void);   /* /dev/dsp just got room: the timer wakes its writer */   /* /dev/dsp's stream stops */   /* after a launch that used /dev/fb0 */
 int linux_execve(unsigned int path, unsigned int argv, unsigned int envp);
 void linux_exec_apply(LinuxTrapFrame *frame);
 void linux_run_commands(void);

@@ -10,7 +10,7 @@ for efi in (False, True):
         directory=Path(temporary)
         target=directory/'flash.img'
         with target.open('wb') as stream:
-            stream.truncate((96 if efi else 16)*1024*1024)
+            stream.truncate(96*1024*1024)
         guest=Guest(directory,[target],transport='usb',efi=efi)
         try:
             guest.expect('Welcome to Barnix Setup',60)
@@ -32,7 +32,7 @@ for efi in (False, True):
         finally:
             guest.close()
         image=target.read_bytes()
-        start,size=struct.unpack_from('<II',image,454+(16 if efi else 0))
+        start,size=struct.unpack_from('<II',image,470)
         filesystem=directory/'root.ext2'
         filesystem.write_bytes(image[start*512:(start+size)*512])
         subprocess.run(['e2fsck','-fn',str(filesystem)],check=True)

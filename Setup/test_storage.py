@@ -36,12 +36,12 @@ with tempfile.TemporaryDirectory(prefix='barnix-setup-pci-') as temporary:
     for transport, name in [('sata', 'sata0'), ('nvme', 'nvme0n1'), ('virtio', 'virtio0')]:
         target = directory / (name + '.img')
         large = transport == 'virtio'
-        size = 8 * 1024**3 if large else 16 * 1024**2
-        fs_size = 5 * 1024**3 if large else size - 1024**2
+        size = 8 * 1024**3 if large else 128 * 1024**2
+        fs_size = 5 * 1024**3 if large else size - 65 * 1024**2
         with target.open('wb') as stream:
             stream.truncate(size)
             if large:
-                stream.seek(1024**2 + fs_size)
+                stream.seek(65 * 1024**2 + fs_size)
                 stream.write(b'untouched outside the format limit')
         guest = Guest(directory, [target], transport=transport)
         try:
@@ -56,9 +56,9 @@ with tempfile.TemporaryDirectory(prefix='barnix-setup-pci-') as temporary:
             guest.close()
         with target.open('rb') as stream:
             mbr = stream.read(512)
-            assert struct.unpack_from('<II', mbr, 454) == (2048, fs_size // 512)
+            assert struct.unpack_from('<II', mbr, 470) == (65 * 2048, fs_size // 512)
             if large:
-                stream.seek(1024**2 + fs_size)
+                stream.seek(65 * 1024**2 + fs_size)
                 assert stream.read(34) == b'untouched outside the format limit'
         guest = Guest(directory, [target], setup=False, transport=transport)
         try:
@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory(prefix='barnix-setup-pci-') as temporary:
         finally:
             guest.close()
         fs = directory / (name + '.ext2')
-        extract(target, fs, 1024**2, fs_size)
+        extract(target, fs, 65 * 1024**2, fs_size)
         subprocess.run(['e2fsck', '-fn', str(fs)], check=True)
         assert debug(fs, 'cat /persisted') == 'yes'
         print(f'{transport}: installation, CD-free boot and ext2 verification passed', flush=True)

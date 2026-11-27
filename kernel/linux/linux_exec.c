@@ -14,6 +14,8 @@
 #include "lang.h"
 #include "keyboard.h"
 #include "elf.h"
+#include "linux_input.h"
+#include "console_video.h"
 
 void net_random(void *out, unsigned int length);
 static void copy_text(char *out, const char *in, unsigned int capacity)
@@ -282,7 +284,7 @@ static void reserve_launch(void)
 /* The environment of a program started from the shell: the user's home
  * folder and name come from the Barnix account. */
 static const char *const launch_environment[] = {
-    "PATH=/usr/local/bin:/usr/bin:/bin", "TERM=linux", "LANG=C.UTF-8", "SHELL=/usr/bin/bssh", 0
+    "PATH=/usr/local/bin:/usr/bin:/bin:/usr/games", "TERM=linux", "LANG=C.UTF-8", "SHELL=/usr/bin/bssh", 0
 };
 static void user_environment(char *home, char *user, unsigned int capacity)
 {
@@ -292,10 +294,50 @@ static void user_environment(char *home, char *user, unsigned int capacity)
     copy_text(home, "HOME=/home/", capacity); append_text(home, name, capacity);
     if (!fs_is_dir(home + 5)) copy_text(home, "HOME=/", capacity);
 }
+/* Whether an ELF needs a display: a library of graphical programs among its
+ * DT_NEEDED (SDL, X11, OpenGL, GTK, Qt...). The shell then starts it
+ * through x, which brings up the X server (brm installs both). */
+static int needs_display(const unsigned char *image, unsigned int size)
+{
+    if (size < 52 || image[0] != 0x7f || image[1] != 'E' || image[4] != 1) return 0;
+    unsigned int phoff = *(const unsigned int *)(image + 28), phnum = *(const unsigned short *)(image + 44);
+    unsigned int dynamic = 0, dynamic_size = 0, strtab = 0;
+    if (phnum > 64 || phoff > size || phnum * 32 > size - phoff) return 0;
+    for (unsigned int i = 0; i < phnum; i++) {
+        const unsigned int *ph = (const unsigned int *)(image + phoff + i * 32);
+        if (ph[0] == 2) { dynamic = ph[1]; dynamic_size = ph[4]; }   /* PT_DYNAMIC */
+    }
+    if (!dynamic || dynamic > size || dynamic_size > size - dynamic) return 0;
+    const unsigned int *dyn = (const unsigned int *)(image + dynamic);
+    for (unsigned int i = 0; i + 1 < dynamic_size / 4 && dyn[i]; i += 2) if (dyn[i] == 5) strtab = dyn[i + 1];
+    unsigned int strtab_offset = 0;   /* its virtual address in the file */
+    for (unsigned int i = 0; i < phnum; i++) {
+        const unsigned int *ph = (const unsigned int *)(image + phoff + i * 32);
+        if (ph[0] == 1 && strtab >= ph[2] && strtab - ph[2] < ph[4]) strtab_offset = ph[1] + (strtab - ph[2]);
+    }
+    if (!strtab_offset || strtab_offset >= size) return 0;
+    static const char *const graphical[] = {"libSDL", "libX11.", "libxcb.so", "libGL.", "libGLX", "libEGL",
+        "libOpenGL", "libgtk-", "libQt5Gui", "libQt6Gui", "libglfw", "libsfml-graphics", "liballeg",
+        "libwayland-client", "libgdk", "libfltk", "libwx_gtk", "libIrrlicht", "libraylib", 0};
+    for (unsigned int i = 0; i + 1 < dynamic_size / 4 && dyn[i]; i += 2) {
+        if (dyn[i] != 1 || dyn[i + 1] >= size - strtab_offset) continue;   /* DT_NEEDED */
+        const char *name = (const char *)image + strtab_offset + dyn[i + 1];
+        for (unsigned int k = 0; graphical[k]; k++)
+            if (!strncmp(name, graphical[k], strlen(graphical[k]))) return 1;
+    }
+    return 0;
+}
 int linux_run_image(const void *image, unsigned int size, int argc,
                     const char *const *argv, int *status)
 {
     if (active || !status || argc < 0 || argc > VECTOR_MAX || (argc && !argv)) return -22;
+    if (argc && argc < VECTOR_MAX && needs_display(image, size) && fs_file_size("/usr/bin/x") >= 0) {
+        static const char *with_x[VECTOR_MAX + 1];   /* x PROGRAM ARGUMENTS */
+        with_x[0] = "/usr/bin/x";
+        for (int i = 0; i < argc; i++) with_x[i + 1] = argv[i];
+        with_x[argc + 1] = 0;
+        return linux_run("/usr/bin/x", argc + 1, with_x, status);
+    }
     if (linux_state_init()) { println(RED, tr("not enough memory for this program")); return -12; }
     char previous_cwd[4096];
     int error = fs_getcwd(previous_cwd, sizeof(previous_cwd));
@@ -343,6 +385,12 @@ int linux_run_image(const void *image, unsigned int size, int argc,
         return -12;
     }
     /* Happy Gouse keeps its own reservation (linux_toolchain_prepare). */
+    extern int linux_trace;
+    if (fs_file_size("/linux-trace") >= 0) linux_trace = 1;   /* debugging: every system call on port 0xE9 */
+    extern int linux_count;
+    linux_count = fs_file_size("/linux-count") >= 0;   /* debugging: counts per process at the end */
+    extern void linux_count_prepare(void);
+    if (linux_count) linux_count_prepare();
     if (!linux_pages_kept()) reserve_launch();
     active = 1; pending_entry = 0;
     linux_syscall_reset();
@@ -368,6 +416,12 @@ int linux_run_image(const void *image, unsigned int size, int argc,
     *status = linux_enter_user(entry, sp);
     linux_memory_leave();
     linux_task_finish();
+    extern void linux_count_report(void);
+    linux_count_report();
+    linux_input_reset();   /* keys to the shell again */
+    linux_dsp_reset();     /* a stream left open stops */
+    linux_screen_release();   /* a BIOS boot's text mode again */
+    console_hold(0);       /* the text console back on the screen */
     linux_idt_restore();
     active = 0;
     release_large();   /* a shell program's memory goes back after it */
@@ -443,6 +497,29 @@ int linux_run(const char *path, int argc, const char *const *argv, int *status)
     return linux_run_image(image_buffer, size, argc, argv, status);
 }
 
+/* exec of a graphical program without a display (fish runs a game): x
+ * PROGRAM ARGUMENTS instead, which brings up the X server first. */
+static int restage_with_x(void)
+{
+    for (unsigned int i = 0; i < staged.envc; i++)
+        if (!strncmp(staged.strings + staged.offsets[VECTOR_MAX + i], "DISPLAY=", 8)) return 0;
+    if (staged.argc + 1 >= VECTOR_MAX || fs_file_size("/usr/bin/x") < 0 || !strcmp(staged.path, "/usr/bin/x")) return 0;
+    static char old_strings[STRING_MAX];
+    static unsigned int old_offsets[VECTOR_MAX * 2];
+    unsigned int old_argc = staged.argc;
+    memcpy(old_strings, staged.strings, staged.used);
+    memcpy(old_offsets, staged.offsets, sizeof(old_offsets));
+    staged.used = 0; staged.argc = 0;
+    const char *front[2] = {"/usr/bin/x", staged.path};
+    for (unsigned int i = 0; i < 2; i++)
+        if (stage_string((unsigned int)(uintptr_t)front[i], 0, &staged.offsets[staged.argc++])) return -7;
+    for (unsigned int i = 1; i < old_argc; i++)
+        if (stage_string((unsigned int)(uintptr_t)(old_strings + old_offsets[i]), 0, &staged.offsets[staged.argc++])) return -7;
+    for (unsigned int i = 0; i < staged.envc; i++)
+        if (stage_string((unsigned int)(uintptr_t)(old_strings + old_offsets[VECTOR_MAX + i]), 0, &staged.offsets[VECTOR_MAX + i])) return -7;
+    strcpy(staged.path, "/usr/bin/x");
+    return 1;
+}
 /* exec of a Barnix program (fish runs brm): it runs now, while every
  * process waits, then the process becomes a small program that writes
  * what it printed (when standard output is not the terminal) and exits
@@ -529,6 +606,11 @@ int linux_execve(unsigned int path, unsigned int argv, unsigned int envp)
         error = run_native(fresh);
         if (error) goto restore_old_memory;
         return 0;
+    }
+    if (size > 0 && needs_display(image_buffer, (unsigned int)size)) {
+        int restaged = restage_with_x();
+        if (restaged < 0) { error = restaged; goto restore_old_memory; }
+        if (restaged) size = stage_program(read_image(staged.path));
     }
     if (size < 0) { error = size; goto restore_old_memory; }
     /* The new image is complete before the old one goes. */

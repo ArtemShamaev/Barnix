@@ -36,6 +36,8 @@ OBJS = $(addprefix build/,$(addsuffix .o,\
 	linux_tty \
 	linux_net \
 	linux_proc \
+	linux_unix \
+	linux_input \
 	linux_memory \
 	linux_pages \
 	linux_exec \
@@ -99,7 +101,7 @@ rebuild:
 # where SSE spills need 16 bytes: movaps on a misaligned stack is a #GP.
 APP_FP = -march=pentium4 -mfpmath=sse -mincoming-stack-boundary=2
 APP_CFLAGS = -m32 $(APP_FP) -O2 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -U_FORTIFY_SOURCE -Wall -Wextra $(INCLUDES) -Iapps -Ibarnixiolib
-LINUX_COMMANDS = echo pwd cat ls touch write append cp true false uname
+LINUX_COMMANDS = echo pwd cat ls touch write append cp true false uname sleep
 COMMANDS = beep play df diskinfo devices clear rm mkdir cd rmdir stat mv panic sync mount format unmount help init macro bnm get git brm chmod su sudo whoami useradd theme snake pong fdisk paint execute bcc barnocraft gouse gldemo glrunner java nova
 APPS = apps/hello.elf apps/fileio.elf apps/theme.elf apps/snake.elf apps/asciiart.elf apps/excuse.elf apps/fortune.elf apps/pong.elf $(addprefix apps/bin/,$(sort $(COMMANDS) $(LINUX_COMMANDS)))
 
@@ -461,7 +463,7 @@ clean:
 	rm -f tests/elf_test $(APPS) apps/barnocraft_assets.h apps/gouse/gouse_assets.h apps/barnocraft_game.o apps/barnocraft_sounds.h apps/gouse/gouse_sounds.h apps/arcade_sounds.h drivers/sound/system_sounds.h
 	rm -f kernel.elf kernel-test.elf userland/linux-probe.elf userland/exec-parent.elf userland/exec-child.elf userland/fork-probe.elf userland/preempt-probe.elf userland/signal-probe.elf
 	rm -f userland/bssh-run.elf userland/pipe-probe.elf
-	rm -f barnix.iso barnix-legacy-setup.iso barnix-efi-setup.iso kernel-efi.elf
+	rm -f barnix.iso barnix-setup.iso kernel-efi.elf
 	rm -f Setup/kernel.elf Setup/kernel-efi.elf
 	rm -f live-ext2.img
 	rm -rf iso
@@ -523,6 +525,12 @@ test-linux-big-file: kernel-test.elf userland/linux-probe.elf
 .PHONY: test-linux-shell
 test-linux-shell: barnix.iso userland/linux-probe.elf
 	python3 tests/linux_shell_test.py
+
+# A Debian game (LTris) installed by brm runs full screen with sound (slow:
+# about 300 MB of packages; Debian's mirror once, then the local cache).
+.PHONY: test-linux-games
+test-linux-games: all
+	python3 tests/linux_games_test.py
 
 .PHONY: test-linux-commands
 test-linux-commands: apps
@@ -652,14 +660,14 @@ Setup/kernel.elf: $(filter-out build/kernel.o,$(OBJS)) build/setup/kernel.o buil
 FIRMWARE ?= legacy
 export SETUP_DISK
 setup: setup-build
-SETUP_ISOS = barnix-legacy-setup.iso barnix-efi-setup.iso
+SETUP_ISOS = barnix-setup.iso
 setup-build: $(SETUP_ISOS)
 $(SETUP_ISOS) &: kernel.elf kernel-efi.elf live-ext2.img $(NOVA_EXAMPLES) Setup/kernel.elf Setup/kernel-efi.elf Setup/build.py Setup/packages.py Setup/profiles.json scripts/install_apps.py scripts/install_nova.py scripts/add_elf.py $(wildcard Setup/extra-apps Setup/extra-apps/*.elf)
 	python3 Setup/packages.py --gcc-image live-ext2-gcc.img
 	python3 Setup/build.py
 run-setup: setup-build
 	python3 Setup/run.py --firmware $(FIRMWARE)
-GCC_SETUP_ISOS = barnix-legacy-setup-gcc.iso barnix-efi-setup-gcc.iso
+GCC_SETUP_ISOS = barnix-setup-gcc.iso
 setup-build-gcc: $(GCC_SETUP_ISOS)
 $(GCC_SETUP_ISOS) &: $(SETUP_ISOS) live-ext2-gcc.img Setup/build.py Setup/packages.py scripts/install_gcc_toolchain.py Setup/build/packages/sha256sums Setup/build/packages/network.bpk Setup/build/packages/games.bpk Setup/build/packages/gcc.bpk
 	python3 Setup/packages.py --gcc-build $(GCC_BUILD) --binutils-build $(BINUTILS_BUILD)

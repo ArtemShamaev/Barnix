@@ -10,6 +10,8 @@
 #include "linux_tss.h"
 #include "linux_tty.h"
 #include "linux_net.h"
+#include "linux_input.h"
+#include "audio.h"
 #include "irq.h"
 #include "lang.h"
 #include "keyboard.h"
@@ -57,6 +59,8 @@ static void exit_thread(LinuxTrapFrame *frame, int status, int group);
 static void schedule(LinuxTrapFrame *frame);
 static Task *process_leader(int tgid);
 static int process_alive(int tgid);
+static int sleep_on(LinuxTrapFrame *frame, unsigned int clock, unsigned int flags, unsigned int request,
+                    unsigned int remain, int time64);
 
 int linux_state_init(void)
 {
@@ -115,12 +119,17 @@ int linux_task_info(int pid, LinuxTaskInfo *info)
         info->pgid = task->pgid; info->sid = task->sid; info->state = state_letter(task);
         info->start_ms = task->start_ms; info->cpu_ms = task->cpu_ms;
         if (i == current) info->cpu_ms += irq_ticks() - charged_at;
+        info->process_cpu_ms = info->cpu_ms;
         info->files = task->files; info->space = &spaces[task->space];
         info->current = i == current; info->cwd = task->cwd;
         info->blocked = task->blocked; info->pending = task->pending;
+        info->syscall = task->state == RUNNING || task->state == READY ? -1 : (int)task->orig_eax;
+        info->arguments[0] = task->frame.ebx; info->arguments[1] = task->frame.ecx; info->arguments[2] = task->frame.edx;
+        info->user_eip = task->frame.eip; info->user_esp = task->frame.user_esp;
         for (unsigned int k = 0; k < LINUX_TASK_LIMIT; k++)
             if (tasks[k].state && tasks[k].state != DEAD && tasks[k].state != ZOMBIE && tasks[k].tgid == task->tgid) {
                 info->threads++;
+                if (k != i) info->process_cpu_ms += tasks[k].cpu_ms + (k == current ? irq_ticks() - charged_at : 0);
                 if (task->state == DEAD) { info->state = state_letter(&tasks[k]); info->space = &spaces[tasks[k].space]; }
             }
         if (task->state == ZOMBIE || !info->threads) { info->space = 0; info->state = 'Z'; }
@@ -364,10 +373,12 @@ static void schedule(LinuxTrapFrame *frame)
         }
         irq_idle();
         charged_at = irq_ticks();
-        int hit = keyboard_interrupt(1);
+        if (linux_dsp_active()) linux_io_event();   /* the card keeps playing: its writers check again */
+        int hit = keyboard_interrupt(!linux_input_keyboard_open());   /* a game gets its Ctrl+C */
         if (hit == 2) linux_task_interrupt();
         if (hit == 1) linux_tty_control_c();
         linux_tty_pump();
+        linux_input_pump();
         linux_net_poll();
     }
     for (unsigned int i = 0; i < LINUX_TASK_LIMIT; i++) {
@@ -627,12 +638,18 @@ void linux_task_timer(LinuxTrapFrame *frame)
 {
     irq_timer_ack();
     charge();
+    static unsigned int audio_checked;   /* the sound card's buffer, as the kernel's timer refills it */
+    if (irq_ticks() - audio_checked >= 10) {
+        audio_checked = irq_ticks(); audio_update();
+        if (linux_dsp_active()) linux_io_event();   /* the card played: a writer waiting in poll may go on */
+    }
     if (irq_ticks() - keys_checked >= KEYS_MS) {
         keys_checked = irq_ticks();
-        int hit = keyboard_interrupt(1);
+        int hit = keyboard_interrupt(!linux_input_keyboard_open());   /* a game gets its Ctrl+C */
         if (hit == 2 || keyboard_take_stop()) linux_task_interrupt();
         if (hit == 1) linux_tty_control_c();
         linux_tty_pump();
+        linux_input_pump();
         linux_net_poll();
     }
     if (deliverable(&tasks[current])) { linux_task_return(frame); return; }
@@ -853,18 +870,41 @@ static int futex(LinuxTrapFrame *frame, int time64)
     }
     return -38;
 }
+/* nanosleep, or clock_nanosleep: absolute (TIMER_ABSTIME, flags 1) on a
+ * clock: the monotonic ones count irq_ticks() ms, REALTIME the date. */
 static int sleep_for(LinuxTrapFrame *frame, unsigned int request, unsigned int remain, int time64)
+{
+    return sleep_on(frame, 1, 0, request, remain, time64);
+}
+static int sleep_on(LinuxTrapFrame *frame, unsigned int clock, unsigned int flags, unsigned int request,
+                    unsigned int remain, int time64)
 {
     unsigned int words = time64 ? 4 : 2;
     if (!linux_user_range(request, words * 4)) return -14;
     const unsigned int *t = (const unsigned int *)(uintptr_t)request;
     unsigned int sec = t[0], nsec = t[time64 ? 2 : 1];
     if (nsec >= 1000000000U) return -22;
-    if (remain) { if (!linux_user_range(remain, words * 4)) return -14; memset((void *)(uintptr_t)remain, 0, (int)words * 4); }
+    if (remain && !(flags & 1)) { if (!linux_user_range(remain, words * 4)) return -14; memset((void *)(uintptr_t)remain, 0, (int)words * 4); }
     if (!irq_timer_active()) return 0;
+    unsigned int wake;
+    if (flags & 1) {   /* until a time on the clock */
+        unsigned long long target = (unsigned long long)sec * 1000ULL + (nsec + 999999U) / 1000000U, now = irq_ticks();
+        if (clock == 0 || clock == 5 || clock == 8) {   /* REALTIME: the date in ms */
+            extern void rtc_unix_time_ms(unsigned int *seconds, unsigned int *milliseconds);
+            unsigned int date, ms;
+            rtc_unix_time_ms(&date, &ms);
+            if (!date) { date = 1790000000U + irq_ticks() / 1000; ms = irq_ticks() % 1000; }
+            now = (unsigned long long)date * 1000ULL + ms;
+        }
+        if (target <= now) return 0;
+        unsigned long long left = target - now;
+        if (left > 86400000ULL) left = 86400000ULL;
+        wake = irq_ticks() + (unsigned int)left;
+        if (!wake) wake = 1;
+    } else wake = deadline_after(sec, nsec);
     Task *me = &tasks[current];
     save_current(frame);
-    me->state = BLOCKED; me->kind = WAIT_SLEEP; me->wake = deadline_after(sec, nsec);
+    me->state = BLOCKED; me->kind = WAIT_SLEEP; me->wake = wake;
     schedule(frame);
     return (int)frame->eax;
 }
@@ -955,8 +995,8 @@ int linux_task_syscall(LinuxTrapFrame *frame)
     case 240: frame->eax = (unsigned int)futex(frame, 0); break;
     case 422: frame->eax = (unsigned int)futex(frame, 1); break;
     case __NR_nanosleep: frame->eax = (unsigned int)sleep_for(frame, a, b, 0); break;
-    case 407: frame->eax = (unsigned int)sleep_for(frame, c, frame->esi, 1); break;   /* clock_nanosleep_time64 */
-    case 267: frame->eax = (unsigned int)sleep_for(frame, c, frame->esi, 0); break;   /* clock_nanosleep */
+    case 407: frame->eax = (unsigned int)sleep_on(frame, a, b, c, frame->esi, 1); break;   /* clock_nanosleep_time64 */
+    case 267: frame->eax = (unsigned int)sleep_on(frame, a, b, c, frame->esi, 0); break;   /* clock_nanosleep */
     case __NR_sched_yield:
         frame->eax = 0; save_current(frame); me->state = READY;
         schedule(frame); return 1;

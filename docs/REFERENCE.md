@@ -25,8 +25,8 @@ changes manually before running it again. See `--help` for usage.
 
 `make` builds **barnix.iso**, including GRUB, the kernel and a separate clean
 **live-ext2.img** containing all shell commands in `/usr/bin`, plus `hello.elf` and `fileio.elf`. Burn the ISO **as a disc image** to CD-R/RW or DVD-R/RW and
-select the optical drive in the computer's boot menu. This regular LiveCD uses BIOS/Legacy boot. For x64 UEFI use
-`barnix-efi-setup.iso`, built by `make setup`; its wizard also offers a live shell. The ISO uses GRUB's [bootable optical-disc support](https://www.gnu.org/software/grub/manual/grub/html_node/Making-a-GRUB-bootable-CD_002dROM.html).
+select the optical drive in the computer's boot menu. It boots on Legacy BIOS and x64 UEFI. The installer
+`barnix-setup.iso`, built by `make setup`, boots both ways too; its wizard also offers a live shell. The ISO uses GRUB's [bootable optical-disc support](https://www.gnu.org/software/grub/manual/grub/html_node/Making-a-GRUB-bootable-CD_002dROM.html).
 
 GRUB offers two entries:
 
@@ -517,16 +517,15 @@ arguments keeps the general device/network listing.
 
 ### Barnix Setup
 
-`make setup` builds two separate installer ISOs in the repository root:
-
-- **barnix-legacy-setup.iso** — Legacy BIOS, VGA text console and BIOS GRUB.
-- **barnix-efi-setup.iso** — x64 UEFI, GOP framebuffer console and an installed
-  FAT32 EFI System Partition with `EFI/BOOT/BOOTX64.EFI`. Secure Boot must be off.
+`make setup` builds **barnix-setup.iso** in the repository root, one installer
+for Legacy BIOS (VGA text console) and x64 UEFI (GOP framebuffer console; Secure
+Boot must be off). Every installation boots both ways: BIOS GRUB in the MBR and
+a FAT32 EFI System Partition with `EFI/BOOT/BOOTX64.EFI`.
 
 `make run-setup` launches Legacy; `make run-setup FIRMWARE=efi` launches UEFI
 using OVMF. They use separate sparse `Setup/target.img` and
 `Setup/target-efi.img` destinations, created only when absent. The new targets
-hold a 5 GiB ext2 volume plus their boot area (1 MiB Legacy, 65 MiB EFI).
+hold a 5 GiB ext2 volume plus the 65 MiB boot area.
 `make run-setup-gcc FIRMWARE=efi` builds and boots the GCC-enabled UEFI LiveCD
 with 2 GiB RAM. At the welcome screen, Esc opens the Live shell, where `gcc`
 and `g++` run directly. In the installer, select the GCC C/C++ component to

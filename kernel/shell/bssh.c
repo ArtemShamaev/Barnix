@@ -143,6 +143,7 @@ static void execute(int argc, const char *const *argv)
         strcpy(path, "/usr/bin/"); strcat(path, name); name = path;
         if (fs_size(path) < 0) {
             strcpy(path, "/bin/"); strcat(path, argv[0]);
+            if (fs_size(path) < 0) { strcpy(path, "/usr/games/"); strcat(path, argv[0]); }   /* Debian's games */
             if (fs_size(path) < 0) { strcpy(path, "/usr/bin/"); strcat(path, argv[0]); }
         }
     }

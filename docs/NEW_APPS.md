@@ -105,7 +105,7 @@ All applications use the Barnix App API v5:
 
 These applications are included in the **Complete** profile of the Barnix Setup:
 
-1. Boot from `barnix-efi-setup.iso` (UEFI) or `barnix-legacy-setup.iso` (Legacy BIOS)
+1. Boot from `barnix-setup.iso` (Legacy BIOS or UEFI)
 2. Choose the **Complete** profile during installation
 3. Install to your disk
 4. After installation, the applications will be available in `/`

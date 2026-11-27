@@ -7,6 +7,7 @@
 #include "barnix.h"
 #include "irq.h"
 #include "linux_memory.h"
+#include "memory.h"
 
 typedef struct { unsigned short low, selector; unsigned char zero, flags; unsigned short high; } __attribute__((packed)) IdtGate;
 typedef struct { unsigned short limit; unsigned int address; } __attribute__((packed)) IdtPointer;
@@ -58,10 +59,40 @@ static void trace_hex(unsigned int value)
     for (int i = 0; i < 8; i++) text[2 + i] = "0123456789abcdef"[(value >> (28 - 4 * i)) & 15];
     text[10] = 0; trace_text(text);
 }
+/* Debugging (file /linux-count): system calls counted per process, printed
+ * on port 0xE9 when the launch ends, without the cost of a full trace. */
+int linux_count;
+static unsigned int *counts;   /* [pid % 64][number % 512] */
+void linux_count_prepare(void)   /* at a launch's start, before its pages take the memory */
+{
+    if (!counts) counts = memory_kernel_alloc(64 * 512 * 4);
+    if (counts) memset(counts, 0, 64 * 512 * 4);
+}
+void linux_count_report(void)
+{
+    if (!linux_count || !counts) return;
+    for (unsigned int p = 0; p < 64; p++) {
+        unsigned int total = 0;
+        for (unsigned int n = 0; n < 512; n++) total += counts[p * 512 + n];
+        if (!total) continue;
+        trace_text("[count pid%64 "); trace_number((int)p); trace_text(": "); trace_number((int)total);
+        for (int top = 0; top < 6; top++) {
+            unsigned int best = 0;
+            for (unsigned int n = 1; n < 512; n++) if (counts[p * 512 + n] > counts[p * 512 + best]) best = n;
+            if (!counts[p * 512 + best]) break;
+            trace_text(" #"); trace_number((int)best); trace_text("x"); trace_number((int)counts[p * 512 + best]);
+            counts[p * 512 + best] = 0;
+        }
+        trace_text("]\n");
+    }
+    memset(counts, 0, 64 * 512 * 4);
+}
 void linux_syscall_from_regs(LinuxTrapFrame *regs)
 {
+    if (linux_count && counts) counts[(unsigned int)linux_task_pid() % 64 * 512 + regs->eax % 512]++;
     if (linux_trace) {
-        trace_text("["); trace_number(linux_task_pid()); trace_text("] "); trace_number((int)regs->eax);
+        trace_text("["); trace_number(linux_task_pid()); trace_text("] @"); trace_number((int)irq_ticks());
+        trace_text(" "); trace_number((int)regs->eax);
         trace_text("("); trace_hex(regs->ebx); trace_text(","); trace_hex(regs->ecx); trace_text(","); trace_hex(regs->edx); trace_text(")");
         /* the path of open, stat, access, readlink, execve and their *at forms */
         unsigned int n = regs->eax, path = n == 5 || n == 33 || n == 85 || n == 106 || n == 107 || n == 11 ||

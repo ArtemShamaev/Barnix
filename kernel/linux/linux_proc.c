@@ -77,7 +77,7 @@ static const char *const sys_files[] = {
 };
 static const char *const process_files[] = {
     "stat", "statm", "status", "cmdline", "comm", "environ", "maps", "mounts", "mountinfo",
-    "limits", "io", "oom_score", "oom_score_adj", "loginuid", "sessionid", "cgroup", "wchan", 0
+    "limits", "io", "oom_score", "oom_score_adj", "loginuid", "sessionid", "cgroup", "wchan", "syscall", 0
 };
 static const char *const process_links[] = {"exe", "cwd", "root", 0};
 static int listed(const char *const *names, const char *name)
@@ -475,7 +475,7 @@ static void process_text(const Node *node)
         put_int(info->ppid); put_char(' '); put_int(info->pgid); put_char(' '); put_int(info->sid); put_char(' ');
         put_uint(has_terminal(info) ? 1025 : 0); put_char(' ');
         put_int(has_terminal(info) ? linux_tty_foreground() : -1);
-        put(" 4194304 0 0 0 0 "); put_uint(info->cpu_ms / 10); put(" 0 0 0 20 0 ");
+        put(" 4194304 0 0 0 0 "); put_uint((node->in_task ? info->cpu_ms : info->process_cpu_ms) / 10); put(" 0 0 0 20 0 ");
         put_uint((unsigned int)info->threads); put(" 0 "); put_uint(info->start_ms / 10); put_char(' ');
         put_uint((unsigned long long)mapped * 4096); put_char(' '); put_uint(resident);
         put(" 4294967295 0 0 "); put_uint(info->space ? info->space->stack_top : 0);
@@ -548,6 +548,14 @@ static void process_text(const Node *node)
     else if (!strcmp(name, "sessionid")) put_uint((unsigned int)info->sid);
     else if (!strcmp(name, "cgroup")) put("0::/\n");
     else if (!strcmp(name, "wchan")) put("0");
+    else if (!strcmp(name, "syscall")) {   /* nr args... sp pc, or "running" */
+        if (info->syscall < 0) put("running\n");
+        else {
+            put_int(info->syscall);
+            for (int i = 0; i < 3; i++) { put(" 0x"); put_hex(info->arguments[i], 8); }
+            put(" 0x0 0x0 0x0 0x"); put_hex(info->user_esp, 8); put(" 0x"); put_hex(info->user_eip, 8); put_char('\n');
+        }
+    }
 }
 int linux_proc_read(const char *path, const char **out)
 {

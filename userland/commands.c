@@ -51,6 +51,17 @@ int main(int argc, const char *const *argv)
             if ((i > 1 && text(1, " ")) || text(1, argv[i])) return 1;
         return text(1, "\n") ? 1 : 0;
     }
+    if (equal(command, "sleep")) {   /* sleep SECONDS[.FRACTION]: the x launcher waits with it */
+        if (argc != 2) return fail("usage: sleep SECONDS");
+        unsigned int seconds = 0, nanoseconds = 0, scale = 100000000;
+        const char *p = argv[1];
+        for (; *p >= '0' && *p <= '9'; p++) seconds = seconds * 10 + (unsigned int)(*p - '0');
+        if (*p == '.') for (p++; *p >= '0' && *p <= '9' && scale; p++, scale /= 10) nanoseconds += (unsigned int)(*p - '0') * scale;
+        if (*p && !(*p == 's' && !p[1])) return fail("sleep: invalid time");
+        unsigned int request[2] = {seconds, nanoseconds};
+        while (CALL(nanosleep, request, request, 0) == -4) {}   /* EINTR: the rest */
+        return 0;
+    }
     if (equal(command, "uname")) {   /* -s by default; -a, -s -n -r -v -m -o */
         char names[6][65];
         if (CALL(uname, names, 0, 0) < 0) return fail("uname: operation failed");

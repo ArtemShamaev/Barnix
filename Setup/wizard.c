@@ -14,18 +14,17 @@
 #include "memory.h"
 
 #define PREFIX_SECTORS 2048U
-#define ROOT_SECTORS 10240U  /* 5 MiB template: Setup/build.py FS_SECTORS, ext2_import.inc */
+#define ROOT_SECTORS 12288U  /* 6 MiB template: Setup/build.py FS_SECTORS, ext2_import.inc */
 #define PAYLOAD_SECTORS (PREFIX_SECTORS + ROOT_SECTORS)
-#ifdef BARNIX_EFI
+/* Every installation boots both ways, like a Linux distribution: BIOS GRUB
+ * in the MBR and the gap before the first partition, UEFI GRUB in an ESP. */
 #define ESP_SECTORS (64U * 2048U)
 #define SYSTEM_START (PREFIX_SECTORS + ESP_SECTORS)
 #define SETUP_MODULES 5
 #define GCC_MODULE 4
+#ifdef BARNIX_EFI
 #define BOOT_LABEL "LiveCD  |  UEFI x64  |  Barnix ext2"
 #else
-#define SYSTEM_START PREFIX_SECTORS
-#define SETUP_MODULES 4
-#define GCC_MODULE 3
 #define BOOT_LABEL "LiveCD  |  Legacy BIOS  |  Barnix ext2"
 #endif
 #define INSTALL_SECTORS (SYSTEM_START + ROOT_SECTORS)
@@ -199,11 +198,7 @@ static int choose_disk(void)
         if (!target_count) label(25, 10, 0x0e, say("No supported disks detected.", "Нет поддерживаемых дисков."));
         label(25, 16, 0x0e, say("Choose partitioning mode on the next screen.", "Способ разметки — на следующем экране."));
         label(25, 18, 0x08,
-#ifdef BARNIX_EFI
-              say("Needs 67 MiB. R: scan disks again.", "Нужно 67 МиБ. R: повторный поиск дисков.")
-#else
-              say("Needs 3 MiB. R: scan disks again.", "Нужно 3 МиБ. R: повторный поиск дисков.")
-#endif
+              say("Needs 71 MiB. R: scan disks again.", "Нужно 71 МиБ. R: повторный поиск дисков.")
               );
         unsigned int key = wizard_key();
         if (key == KEY_ESCAPE) return 0;
@@ -417,9 +412,7 @@ static int valid_layout(void) {
     Partition root=layout.entries[root_slot];
     if(root.type!=0x83||root.size<ROOT_SECTORS||root.size>FS_MAX_BLOCKS*2)return 0;
     for(int i=0;i<4;i++)if(layout.entries[i].type&&layout.entries[i].start<2048)return 0;
-#ifdef BARNIX_EFI
     if(esp_slot<0||esp_slot>3||layout.entries[esp_slot].type!=0xef||layout.entries[esp_slot].size<ESP_SECTORS)return 0;
-#endif
     return 1;
 }
 static int choose_layout(void) {
@@ -442,10 +435,8 @@ static int choose_layout(void) {
         else if(failed){label(25,18,0x0c,"Unsupported table. ESC or erase mode.");wizard_key();continue;}
         root_slot=esp_slot=-1;
         if(layout_mode!=2) {
-#ifdef BARNIX_EFI
             esp_slot=partition_auto(&layout,ESP_SECTORS,0xef);
             if(esp_slot<0)continue;
-#endif
             root_slot=partition_auto(&layout,0,0x83);
             if(root_slot>=0 && layout.entries[root_slot].size>FS_MAX_BLOCKS*2)layout.entries[root_slot].size=FS_MAX_BLOCKS*2;
             if(valid_layout())return 1;
@@ -571,7 +562,6 @@ static int install_package(const char *name, const char *en, const char *ru, uns
     strcat(url, name); strcat(url, ".bpk");
     return setup_install_package(url, hash);
 }
-#ifdef BARNIX_EFI
 static int patch_boot_slot(unsigned char *bytes,unsigned int size,int slot) {
     int count=0;
     for(unsigned int i=0;i+6<=size;i++)if(!memcmp(bytes+i,"msdos",5)&&bytes[i+5]>='1'&&bytes[i+5]<='4') {
@@ -579,7 +569,6 @@ static int patch_boot_slot(unsigned char *bytes,unsigned int size,int slot) {
     }
     return count?0:-1;
 }
-#endif
 static int install_image(const MultibootInfo *info)
 {
     if (!modules_valid(info)) return -1;
@@ -590,14 +579,12 @@ static int install_image(const MultibootInfo *info)
     if (payload[510] != 0x55 || payload[511] != 0xaa || payload[450] != 0x83 ||
         get32le(payload + 454) != PREFIX_SECTORS || get32le(payload + 458) != ROOT_SECTORS ||
         payload[PREFIX_SECTORS * 512 + 1080] != 0x53 || payload[PREFIX_SECTORS * 512 + 1081] != 0xef) return -1;
-#ifdef BARNIX_EFI
     const MultibootModule *esp_module = &modules[3];
     if (esp_module->end <= esp_module->start) return -1;
     unsigned int esp_bytes = esp_module->end - esp_module->start;
     const unsigned char *esp = (const unsigned char *)esp_module->start;
     if (esp_bytes < 512 || esp_bytes > ESP_SECTORS * 512 || (esp_bytes & 511) ||
         esp[510] != 0x55 || esp[511] != 0xaa || get32le(esp + 32) != ESP_SECTORS) return -1;
-#endif
     if(!valid_layout())return -1;
     /* Minecraft Alpha (/mc on the LiveCD, scripts/install_minecraft.py)
      * goes along: read now, while the LiveCD is the filesystem. */
@@ -610,13 +597,9 @@ static int install_image(const MultibootInfo *info)
         if (!game_data[i]) game_data[i] = memory_kernel_alloc((unsigned int)size);
         if (game_data[i] && fs_read(game_files[i], 0, game_data[i], (unsigned int)size) == size) game_size[i] = size;
     }
-#ifdef BARNIX_EFI
     if(patch_boot_slot((unsigned char *)esp,esp_bytes,root_slot))return -1;
     /* BPB hidden-sector count must match the chosen ESP location. */
     for(int i=0;i<4;i++) { ((unsigned char *)esp)[28+i]=layout.entries[esp_slot].start>>(8*i); ((unsigned char *)esp)[6*512+28+i]=layout.entries[esp_slot].start>>(8*i); }
-#else
-    /* Four BIOS core images occupy fixed slots in the embedding gap. */
-#endif
     if (disk_select_raw(targets[selected].name)) return -1;
     DiskSelection target = disk_selection(), expected = targets[selected].disk;
     if (target.id != expected.id || target.sectors != expected.sectors ||
@@ -625,9 +608,18 @@ static int install_image(const MultibootInfo *info)
      * signature only after payload verification and configuration succeed. */
     memset(verify_buffer, 0, 512);
     if (layout_mode == 0 && (disk_write(0, verify_buffer) || disk_flush())) return -1;
-#ifdef BARNIX_EFI
-    /* Remove stale GPT/BIOS metadata in the alignment gap as well. */
-    for (unsigned int s = 1; s < PREFIX_SECTORS; s++) if (disk_write(s, verify_buffer)) return -1;
+    /* Four BIOS core images occupy fixed slots in the embedding gap; this
+     * also replaces stale GPT/BIOS metadata there. */
+    for (unsigned int s = 1; s < PREFIX_SECTORS; s++) {
+        if (disk_write(s, payload + s * 512)) return -1;
+        if (!(s % 128)) progress("Copying the bootloader", "Копирование загрузчика", s * 5 / PREFIX_SECTORS);
+    }
+    if (disk_flush()) return -1;
+    for (unsigned int s = 1; s < PREFIX_SECTORS;) {
+        unsigned int count = PREFIX_SECTORS - s; if (count > 8) count = 8;
+        if (disk_read_many(s, verify_buffer, count) || memcmp(verify_buffer, payload + s * 512, count * 512)) return -1;
+        s += count;
+    }
     progress("Writing EFI System Partition", "Запись системного раздела EFI", 5);
     for (unsigned int s = 0; s < esp_bytes / 512; s++) {
         if (disk_write(layout.entries[esp_slot].start + s, esp + s * 512)) return -1;
@@ -639,19 +631,6 @@ static int install_image(const MultibootInfo *info)
         if (disk_read_many(layout.entries[esp_slot].start + s, verify_buffer, count) || memcmp(verify_buffer, esp + s * 512, count * 512)) return -1;
         s += count;
     }
-#else
-    for (unsigned int s = 1; s < PREFIX_SECTORS; s++) {
-        if (disk_write(s, payload + s * 512)) return -1;
-        if (!(s % 128)) progress("Copying kernel, components and bootloader", "Копирование ядра, компонентов и загрузчика", s * 30 / PREFIX_SECTORS);
-    }
-    if (disk_flush()) return -1;
-    for (unsigned int s = 1; s < PREFIX_SECTORS;) {
-        unsigned int count = PREFIX_SECTORS - s; if (count > 8) count = 8;
-        if (disk_read_many(s, verify_buffer, count) || memcmp(verify_buffer, payload + s * 512, count * 512)) return -1;
-        s += count;
-        if ((s % 128) == 1) progress("Verifying written data", "Проверка записанных данных", 30 + s * 10 / PREFIX_SECTORS);
-    }
-#endif
     DiskSelection partition = target; partition.offset = layout.entries[root_slot].start;
     partition.sectors = layout.entries[root_slot].size;
     if (partition.sectors > FS_MAX_BLOCKS * 2) partition.sectors = FS_MAX_BLOCKS * 2;
@@ -712,13 +691,9 @@ static int install_image(const MultibootInfo *info)
     disk_restore(target);
     progress("Enabling boot from the installed disk", "Подготовка загрузки с установленного диска", 98);
     if(!valid_layout())return -1;
-#ifndef BARNIX_EFI
     memcpy(layout.sector,payload,440);
     unsigned int core_lba=1+root_slot*512;
     for(int i=0;i<8;i++)layout.sector[0x5c+i]=i<4?(core_lba>>(8*i)):0;
-#else
-    memset(layout.sector,0,440);
-#endif
     layout.entries[root_slot].boot=0x80;
     if(partition_write(&layout))return -1;
     return 0;

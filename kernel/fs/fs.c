@@ -4,6 +4,9 @@ int engine_init(void);
 int engine_exec_check(const char *name);
 int engine_size(const char *name);
 int engine_read(const char *name, unsigned int offset, void *buffer, unsigned int size);
+int engine_read_inode(unsigned int n, unsigned int offset, void *buffer, unsigned int size);
+int engine_inode_of(const char *name, unsigned int *size);
+int engine_inode_size(unsigned int n);
 void engine_ls(void);
 void engine_cat(const char *name);
 int engine_touch(const char *name);
@@ -24,6 +27,7 @@ int engine_append(const char *name, const char *data, int size);
 int engine_cp(const char *source, const char *destination);
 int engine_mv(const char *source, const char *destination);
 int engine_move(unsigned int from, const char *source, unsigned int to, const char *destination);
+int engine_hardlink(unsigned int from, const char *source, unsigned int to, const char *destination);
 int engine_rmdir(const char *name);
 int engine_sync(void);
 int engine_is_dir(const char *name);
@@ -993,12 +997,43 @@ int engine_getdents(const char *name, void *buffer, unsigned int capacity, unsig
     }
     *position = index; return (int)written;
 }
+static int read_node(int n, unsigned int offset, void *buffer, unsigned int size, int checked);
 int engine_read(const char *name, unsigned int offset, void *buffer, unsigned int size)
+{
+    if (!engine_ready()) return -1;
+    return read_node(lookup_path(name), offset, buffer, size, 0);
+}
+/* A regular file whose block map supported() already checked (at open):
+ * reads only make sure it is still one. */
+static int still_file(unsigned char *node)
+{
+    return node && kind(node) == FILE_MODE && get16(node + 26) && get32(node + 4) <= MAX_FILE && !get32(node + 108);
+}
+/* By inode (fs_open_read): no path to look up. */
+int engine_read_inode(unsigned int n, unsigned int offset, void *buffer, unsigned int size)
+{
+    if (!engine_ready() || n < ROOT_INO || n > inode_count) return -1;
+    return read_node((int)n, offset, buffer, size, 1);
+}
+int engine_inode_of(const char *name, unsigned int *size)
 {
     if (!engine_ready()) return -1;
     int n = lookup_path(name);
     unsigned char *node = n > 0 ? inode(n) : NULL;
-    if (!supported(node, FILE_MODE) || offset > get32(node + 4)) return -1;
+    if (!supported(node, FILE_MODE)) return -1;
+    *size = get32(node + 4);
+    return n;
+}
+int engine_inode_size(unsigned int n)
+{
+    if (!engine_ready() || n < ROOT_INO || n > inode_count) return -1;
+    unsigned char *node = inode(n);
+    return still_file(node) ? (int)get32(node + 4) : -1;
+}
+static int read_node(int n, unsigned int offset, void *buffer, unsigned int size, int checked)
+{
+    unsigned char *node = n > 0 ? inode(n) : NULL;
+    if (!(checked ? still_file(node) : supported(node, FILE_MODE)) || offset > get32(node + 4)) return -1;
     if (size > get32(node + 4) - offset) size = get32(node + 4) - offset;
     unsigned int result = size;
     unsigned char *out = buffer;
@@ -1009,7 +1044,7 @@ int engine_read(const char *name, unsigned int offset, void *buffer, unsigned in
         while (remaining) {
             unsigned int b = file_block(node, offset / BLOCK_SIZE);
             unsigned int within = offset % BLOCK_SIZE, chunk = BLOCK_SIZE - within;
-            if (b && !within && remaining >= BLOCK_SIZE) {
+            if (b && !within && remaining >= 16 * BLOCK_SIZE) {
                 /* Whole blocks that are contiguous on disk: read them straight
                  * into the caller's buffer, up to 64 KiB per request. Reads do
                  * not modify blocks, so the disk matches the cache. */
@@ -1029,7 +1064,7 @@ int engine_read(const char *name, unsigned int offset, void *buffer, unsigned in
         if (size) {
             cache_reset();
             node = inode((unsigned int)n);
-            if (!supported(node, FILE_MODE)) return -1;
+            if (!(checked ? still_file(node) : supported(node, FILE_MODE))) return -1;
         }
     }
     return result;
@@ -1111,6 +1146,21 @@ int engine_move(unsigned int from, const char *source, unsigned int to, const ch
         unsigned char *fresh = inode(to);
         put16(fresh + 26, get16(fresh + 26) + 1);
     }
+    return finish(0);
+}
+/* Another name for a file (a hard link): the inode counts both. */
+int engine_hardlink(unsigned int from, const char *source, unsigned int to, const char *destination)
+{
+    if (begin()) return -1;
+    int n = lookup(from, source, NULL);
+    unsigned char *node = n > 0 ? inode(n) : NULL;
+    if (!valid_name(source) || !valid_name(destination) || !node || n < (int)first_inode ||
+        (!supported(node, FILE_MODE) && kind(node) != LINK_MODE) || get16(node + 26) >= 65000 ||
+        lookup(to, destination, NULL) != -1) return finish(-1);
+    int type = kind(node);
+    if (insert(to, destination, (unsigned int)n, type)) return finish(-1);
+    node = inode(n);
+    put16(node + 26, get16(node + 26) + 1);
     return finish(0);
 }
 static int remove_node(const char *name, int type)
@@ -1422,6 +1472,12 @@ int ext_exec_check(const char *name)
 { cache_reset(); int result = engine_exec_check(name); if (cache_error) { mounted = 0; return -1; } return result; }
 int ext_size(const char *name)
 { cache_reset(); int result = engine_size(name); if (cache_error) { mounted = 0; return -1; } return result; }
+int ext_read_inode(unsigned int n, unsigned int offset, void *buffer, unsigned int size)
+{ cache_reset(); int result = engine_read_inode(n, offset, buffer, size); if (cache_error) { mounted = 0; return -1; } return result; }
+int ext_inode_of(const char *name, unsigned int *size)
+{ cache_reset(); int result = engine_inode_of(name, size); if (cache_error) { mounted = 0; return -1; } return result; }
+int ext_inode_size(unsigned int n)
+{ cache_reset(); int result = engine_inode_size(n); if (cache_error) { mounted = 0; return -1; } return result; }
 int ext_read(const char *name, unsigned int offset, void *buffer, unsigned int size)
 { cache_reset(); int result = engine_read(name, offset, buffer, size); if (cache_error) { mounted = 0; return -1; } return result; }
 void ext_ls(void)
@@ -1460,6 +1516,8 @@ int ext_cp(const char *source, const char *destination)
 { cache_reset(); int result = engine_cp(source, destination); if (cache_error) { mounted = 0; return -1; } return result; }
 int ext_mv(const char *source, const char *destination)
 { cache_reset(); int result = engine_mv(source, destination); if (cache_error) { mounted = 0; return -1; } return result; }
+int ext_hardlink(unsigned int from, const char *source, unsigned int to, const char *destination)
+{ cache_reset(); int result = engine_hardlink(from, source, to, destination); if (cache_error) { mounted = 0; return -1; } return result; }
 int ext_move(unsigned int from, const char *source, unsigned int to, const char *destination)
 { cache_reset(); int result = engine_move(from, source, to, destination); if (cache_error) { mounted = 0; return -1; } return result; }
 int ext_rmdir(const char *name)

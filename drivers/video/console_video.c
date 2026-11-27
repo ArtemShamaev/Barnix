@@ -164,10 +164,29 @@ void console_text_rgb(int x, int y, const char *text, unsigned int rgb, unsigned
         }
     }
 }
+/* A Linux program draws the screen itself (/dev/fb0, the X server): the
+ * text console stays off it until the launch is over, then comes back. */
+static int held;
+void console_hold(int on)
+{
+    if (held == on) return;
+    held = on;
+    if (!on) drawn = 1;   /* the next present redraws every cell */
+    if (!on) console_present();
+}
+int console_framebuffer(unsigned int *physical, unsigned int *out_width, unsigned int *out_height,
+                        unsigned int *out_pitch, unsigned int *bits, unsigned int *shifts)
+{
+    if (!framebuffer) return -1;
+    *physical = framebuffer; *out_width = width; *out_height = height; *out_pitch = pitch;
+    *bits = bytes_per_pixel * 8;
+    shifts[0] = red_shift; shifts[1] = green_shift; shifts[2] = blue_shift;
+    return 0;
+}
 void console_present(void)
 {
     if (window_draw) { window_draw(console_cells, visible ? cursor : -1); return; }
-    if (!framebuffer || graphic_active) return;
+    if (!framebuffer || graphic_active || held) return;
     if (drawn) {   /* after the boot screen: the cells and black borders again */
         drawn = 0;
         clear_framebuffer();

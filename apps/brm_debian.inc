@@ -387,7 +387,12 @@ static const char *const extra[][4] = {{"libc6", "dash", "libc-bin", "netbase"},
     {"less", "ncurses-base", 0, 0}, {"vim", "ncurses-base", 0, 0}, {"mc", "ncurses-base", 0, 0},
     /* TLS libraries: Debian only recommends the certificates, apt installs them anyway */
     {"libssl3t64", "ca-certificates", 0, 0}, {"libgnutls30t64", "ca-certificates", 0, 0},
-    {"libcurl4t64", "ca-certificates", 0, 0}, {"libcurl3t64-gnutls", "ca-certificates", 0, 0}};
+    {"libcurl4t64", "ca-certificates", 0, 0}, {"libcurl3t64-gnutls", "ca-certificates", 0, 0},
+    /* Graphical programs (games): the X server on /dev/fb0 and /dev/input, a
+     * window manager that makes their windows full-screen, ALSA into /dev/dsp. */
+    {"libx11-6", "xserver-xorg-core", "xserver-xorg-video-fbdev", "xserver-xorg-input-evdev"},
+    {"libx11-6", "matchbox-window-manager", "libasound2-plugins", 0},
+    {"libasound2t64", "libasound2-plugins", 0, 0}};
 /* Dependencies a package does not need on Barnix (help pages, ps). */
 static const char *const optional[][6] = {{"fish", "python3", "groff-base", "man-db", "procps", "bsdextrautils"}};
 static int listed_in(const char *const *list, unsigned int count, const char *name, unsigned int n)
@@ -708,6 +713,60 @@ static int debian_extras(const Deb *d)
         const char *path = "/etc/fish/conf.d/barnix.fish";
         make_parents(path);
         if (!barnix->write(path, config, (int)sizeof(config) - 1)) remember_file(path);
+    }
+    if (same(d->name, "xserver-xorg-core")) {   /* the screen and input devices of Barnix, and x */
+        static const char xorg_config[] =
+            "# Barnix: the X server draws on /dev/fb0 and reads /dev/input (made by brm).\n"
+            "Section \"ServerFlags\"\n    Option \"AutoAddDevices\" \"false\"\n"
+            "    Option \"AutoEnableDevices\" \"false\"\n    Option \"DontVTSwitch\" \"true\"\nEndSection\n"
+            "Section \"Device\"\n    Identifier \"Barnix screen\"\n    Driver \"fbdev\"\n"
+            "    Option \"fbdev\" \"/dev/fb0\"\nEndSection\n"
+            "Section \"Screen\"\n    Identifier \"screen\"\n    Device \"Barnix screen\"\nEndSection\n"
+            "Section \"InputDevice\"\n    Identifier \"keyboard\"\n    Driver \"evdev\"\n"
+            "    Option \"Device\" \"/dev/input/event0\"\nEndSection\n"
+            "Section \"InputDevice\"\n    Identifier \"mouse\"\n    Driver \"evdev\"\n"
+            "    Option \"Device\" \"/dev/input/event1\"\nEndSection\n"
+            "Section \"ServerLayout\"\n    Identifier \"layout\"\n    Screen \"screen\"\n"
+            "    InputDevice \"keyboard\" \"CoreKeyboard\"\n    InputDevice \"mouse\" \"CorePointer\"\nEndSection\n";
+        static const char launcher[] =
+            "#!/bin/sh\n"
+            "# x PROGRAM [ARGUMENTS]: a Linux graphical program (a game) on the whole\n"
+            "# screen: the X server, a window manager that makes windows full-screen,\n"
+            "# then the program; all of it ends with the program. Made by brm.\n"
+            "if [ $# -eq 0 ]; then echo \"usage: x PROGRAM [ARGUMENTS]\" >&2; exit 2; fi\n"
+            "if [ -n \"$DISPLAY\" ]; then exec \"$@\"; fi\n"
+            "export DISPLAY=:0 SDL_JOYSTICK_DISABLE_UDEV=1 SDL_JOYSTICK_HIDAPI=0   # also for xkbcomp, which the server runs\n"
+            "rm -f /tmp/.X0-lock /tmp/.X11-unix/X0\n"
+            "Xorg :0 -config /etc/X11/xorg.conf -keeptty -novtswitch -nolisten tcp -logfile /tmp/Xorg.0.log vt1 >/tmp/Xorg.out 2>&1 &\n"
+            "server=$!\n"
+            "waited=0\n"
+            "while [ ! -e /tmp/.X11-unix/X0 ]; do\n"
+            "    if ! kill -0 $server 2>/dev/null || [ $waited -ge 300 ]; then\n"
+            "        echo \"x: the X server did not start (see /tmp/Xorg.0.log)\" >&2; exit 1\n"
+            "    fi\n"
+            "    sleep 0.1; waited=$((waited + 1))\n"
+            "done\n"
+            "matchbox-window-manager -use_titlebar no -use_cursor yes >/dev/null 2>&1 &\n"
+            "manager=$!\n"
+            "\"$@\"\n"
+            "status=$?\n"
+            "kill $manager $server 2>/dev/null\n"
+            "wait\n"
+            "exit $status\n";
+        const char *path = "/etc/X11/xorg.conf";
+        make_parents(path);
+        if (!barnix->write(path, xorg_config, (int)sizeof(xorg_config) - 1)) remember_file(path);
+        if (!barnix->write("/usr/bin/x", launcher, (int)sizeof(launcher) - 1)) {
+            barnix->file_mode("/usr/bin/x", 0755);
+            remember_file("/usr/bin/x");
+        }
+    }
+    if (same(d->name, "libasound2-plugins")) {   /* ALSA programs play through /dev/dsp */
+        static const char alsa_config[] = "# Barnix: ALSA programs play through /dev/dsp, the Barnix mixer (made by brm).\n"
+                                     "pcm.!default {\n    type plug\n    slave.pcm \"barnix\"\n}\n"
+                                     "pcm.barnix {\n    type oss\n    device \"/dev/dsp\"\n}\n";
+        const char *path = "/etc/asound.conf";
+        if (!barnix->write(path, alsa_config, (int)sizeof(alsa_config) - 1)) remember_file(path);
     }
     if (same(d->name, "ca-certificates")) {   /* update-ca-certificates: one file of all certificates */
         const char *bundle = "/etc/ssl/certs/ca-certificates.crt", *folder = "/usr/share/ca-certificates/mozilla";

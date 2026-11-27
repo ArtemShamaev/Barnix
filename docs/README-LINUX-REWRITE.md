@@ -122,6 +122,54 @@ takes `-p`, and `mv` moves into another folder (several sources into a
 folder; the ext2 driver now moves files and folders between folders, which
 Linux `rename` uses too). `uname` is one of the Barnix Linux commands.
 
+## Games and graphical programs
+
+Debian's graphical programs run as they are, on the whole screen:
+`sudo brm -S debian/ltris`, then `ltris2` in bssh or fish. For a program
+that needs libX11, brm also installs the X server (Xorg with its fbdev and
+evdev drivers), matchbox-window-manager (it makes windows full-screen) and
+the ALSA OSS plugin, and writes `/etc/X11/xorg.conf`, `/etc/asound.conf`
+and `/usr/bin/x`. A program whose libraries include SDL, X11, OpenGL, GTK,
+Qt and the like (its ELF's DT_NEEDED) is started through `x PROGRAM`, which
+brings up the X server first and ends it with the program; `x` can be
+typed too. 3D goes through Mesa's llvmpipe on the processor: simple 3D
+games run, heavy ones are slow; there is no driver for a graphics card's
+3D (NVIDIA's drivers are far beyond Barnix's means).
+
+What the kernel gives the X server and the programs:
+
+- `/dev/fb0`: the boot framebuffer (UEFI GOP) or, on a BIOS boot, QEMU's
+  Bochs adapter switched to 1024x768x32; `mmap` maps the screen itself,
+  the text console stays off it until the launch is over (KDSETMODE).
+- `/dev/input/event0` (keyboard) and `event1` (mouse): evdev events from
+  Barnix's key events (set-1 codes are Linux key codes) and mouse motion;
+  while the keyboard is open keys go there, Ctrl+C included, and only
+  Ctrl+Alt+Backspace ends everything.
+- `/dev/dsp`: OSS sound into the Barnix mixer (HD Audio, AC'97): 8, 16 or
+  32-bit samples at any rate, mono or stereo, the position (GETOPTR) and
+  fragments the ALSA OSS plugin uses; a WAV header first sets the format.
+- AF_UNIX sockets (`linux_unix.c`): stream, datagram and seqpacket, path
+  and abstract names, socketpair, SO_PEERCRED; no descriptor passing yet.
+- `epoll`, hard links, `link`, `clock_nanosleep` until an absolute time,
+  real `getrlimit` limits, `mkdir` with its mode.
+
+Reads of open files go by inode (`fs_open_read`): about 1 microsecond
+instead of 100, which games loading thousands of small pieces need.
+
+How a graphical launch goes, step by step:
+
+1. bssh or fish sees that the program's ELF needs SDL, X11, GTK, Qt or
+   OpenGL libraries and runs `x PROGRAM` instead.
+2. `x` starts Xorg (fbdev driver on `/dev/fb0`, evdev on the two input
+   devices) and matchbox-window-manager, waits for the display `:0`, runs
+   the program with `DISPLAY=:0` (joystick probing through udev is off).
+3. When the program ends, `x` stops the X server and gives the screen back
+   to the text console. Ctrl+Alt+Backspace does the same by force.
+
+To try it in QEMU: `make test-linux-games` installs LTris from a local
+Debian repository, starts it, and checks the screenshot (many colors) and
+the recorded sound (not silence).
+
 ## Network
 
 IPv4 sockets over Barnix's network stack: TCP clients (blocking and
@@ -134,9 +182,14 @@ stack is polled by the timer and the idle loop. 16 TCP connections at once.
 
 ## Not yet
 
-Listening sockets (servers), IPv6, AF_UNIX, x86_64 programs, write-back of
-shared file mappings, hard links, `/proc/net`, timers (`setitimer`,
-`timerfd`), `epoll`.
+- Listening IPv4 sockets (servers) and IPv6.
+- Passing descriptors over AF_UNIX (SCM_RIGHTS) and SysV shared memory
+  (some X clients want it; the X server works without).
+- x86_64 Linux programs (the kernel itself is being moved to 64 bit; see
+  the README).
+- Write-back of shared file mappings, `/proc/net`, timers (`setitimer`,
+  `timerfd`), inotify.
+- 3D acceleration on graphics cards (llvmpipe on the processor is used).
 
 ## Migrated commands
 

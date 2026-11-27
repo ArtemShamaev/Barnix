@@ -474,10 +474,63 @@ static void add_voice(Voice *voice, unsigned int at, unsigned int count)
         }
     }
 }
+/* The stream: 16-bit frames a Linux program writes (/dev/dsp), mixed in
+ * as they come, converted from its rate to the card's 48 kHz. */
+#define STREAM_FRAMES 16384U
+static short stream_data[STREAM_FRAMES * 2];
+static unsigned int stream_head, stream_count, stream_channels, stream_step, stream_fraction, stream_on;
+static unsigned int stream_consumed;   /* frames taken since open */
+static void add_stream(unsigned int at, unsigned int count)
+{
+    short *out = ring + at * 2;
+    for (unsigned int f = 0; f < count && stream_count; f++) {
+        const short *sample = stream_data + stream_head * 2;
+        int l = sample[0] * master >> 8, r = (stream_channels == 2 ? sample[1] : sample[0]) * master >> 8;
+        l += out[f * 2]; r += out[f * 2 + 1];
+        out[f * 2] = (short)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+        out[f * 2 + 1] = (short)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+        stream_fraction += stream_step;
+        unsigned int advance = stream_fraction >> 16;
+        stream_fraction &= 0xffff;
+        if (advance > stream_count) advance = stream_count;
+        stream_head = (stream_head + advance) % STREAM_FRAMES;
+        stream_count -= advance; stream_consumed += advance;
+    }
+}
+int audio_stream_open(unsigned int rate, unsigned int channels)
+{
+    if (card == NONE || rate < 4000 || rate > 96000 || channels < 1 || channels > 2) return -1;
+    unsigned int flags = irq_save();
+    stream_head = stream_count = stream_fraction = stream_consumed = 0;
+    stream_channels = channels; stream_step = rate * 1024U / 750U;   /* rate / 48000 in 16.16 */
+    stream_on = 1;
+    irq_restore(flags);
+    return 0;
+}
+/* Frames (interleaved 16-bit, the stream's channels) taken: fewer when full. */
+unsigned int audio_stream_write(const short *frames, unsigned int count)
+{
+    if (!stream_on) return 0;
+    audio_update();
+    unsigned int flags = irq_save(), taken = 0;
+    while (taken < count && stream_count < STREAM_FRAMES) {
+        unsigned int at = (stream_head + stream_count) % STREAM_FRAMES;
+        stream_data[at * 2] = frames[taken * stream_channels];
+        stream_data[at * 2 + 1] = stream_channels == 2 ? frames[taken * 2 + 1] : frames[taken];
+        stream_count++; taken++;
+    }
+    irq_restore(flags);
+    return taken;
+}
+unsigned int audio_stream_queued(void) { return stream_count; }
+unsigned int audio_stream_consumed(void) { return stream_consumed; }
+unsigned int audio_stream_space(void) { return stream_on ? STREAM_FRAMES - stream_count : 0; }
+void audio_stream_close(void) { stream_on = 0; stream_count = 0; }
 static void mix(unsigned int at, unsigned int count)
 {
     memset(ring + at * 2, 0, (int)count * 4);
     for (int v = 0; v < VOICES; v++) if (voices[v].active) add_voice(&voices[v], at, count);
+    if (stream_on) add_stream(at, count);
     flush(ring + at * 2, count * 4);
 }
 

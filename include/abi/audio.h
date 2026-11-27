@@ -31,4 +31,12 @@ int audio_play(const BarnixSound *sound);
 void audio_stop(int voice);
 int audio_playing(int voice);
 void audio_volume(int volume);
+/* A stream of 16-bit frames at rate (Linux /dev/dsp): write returns the
+ * frames taken (fewer when about 0.3 s is already waiting). */
+int audio_stream_open(unsigned int rate, unsigned int channels);
+unsigned int audio_stream_write(const short *frames, unsigned int count);
+unsigned int audio_stream_queued(void);
+unsigned int audio_stream_consumed(void);   /* frames mixed since open: the play position */
+unsigned int audio_stream_space(void);
+void audio_stream_close(void);
 #endif

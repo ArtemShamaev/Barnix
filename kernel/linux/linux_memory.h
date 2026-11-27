@@ -28,6 +28,8 @@ int linux_space_map(LinuxSpace *space, unsigned int address, unsigned int bytes,
 int linux_space_write(const LinuxSpace *space, unsigned int address, const void *data, unsigned int bytes);
 /* A copy of every page of parent, or -12. */
 int linux_space_clone(LinuxSpace *child, const LinuxSpace *parent);
+/* /dev/fb0: physical frames over just mapped pages of the running process. */
+int linux_memory_device(unsigned int address, unsigned int size, unsigned int physical, unsigned int prot);
 /* /proc: pages mapped and resident; runs of one protection (1 read, 2 write). */
 void linux_space_usage(const LinuxSpace *space, unsigned int *mapped, unsigned int *resident);
 int linux_space_region(const LinuxSpace *space, unsigned int *address, unsigned int *end, unsigned int *prot);

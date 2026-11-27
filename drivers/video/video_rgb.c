@@ -269,3 +269,19 @@ int video_present(const unsigned int *pixels, unsigned int w, unsigned int h)
     }
     return 0;
 }
+
+/* /dev/fb0 for Linux programs on a Legacy BIOS boot: the Bochs adapter in a
+ * true-color mode the program draws into itself (the X server); 0 or -1. */
+int video_linux_framebuffer(unsigned int *physical, unsigned int *width, unsigned int *height, unsigned int *pitch)
+{
+    if (!legacy_vga || !bochs_lfb) return -1;
+    if (mode != BOCHS_MODE) {
+        if (mode == TEXT_MODE) save_text_mode();
+        mode = BOCHS_MODE;
+        enter_bochs(1024, 768);
+        if (mode != BOCHS_MODE) return -1;
+    }
+    *physical = bochs_lfb + BOCHS_SKIP_ROWS * BOCHS_WIDTH * 4;
+    *width = BOCHS_WIDTH; *height = BOCHS_HEIGHT; *pitch = BOCHS_WIDTH * 4;
+    return 0;
+}

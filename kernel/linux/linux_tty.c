@@ -1,3 +1,5 @@
+#include "console_video.h"
+#include "linux_input.h"
 #include "linux_tty.h"
 #include "linux_task.h"
 #include "linux_abi.h"
@@ -22,7 +24,7 @@ static unsigned char queue[QUEUE];
 static unsigned int head, used;
 static unsigned char line[256];   /* canonical mode without echo: the line being typed */
 static unsigned int line_used, lines;   /* lines: complete lines waiting in queue */
-static int foreground;
+static int foreground, console_mode;
 int linux_tty_foreground(void) { return foreground; }
 /* console_ansi_write's state that keys and newlines depend on. */
 extern int console_ansi_cursor_keys, console_ansi_lf_cr;
@@ -43,6 +45,7 @@ static void flush_input(void) { head = used = lines = line_used = 0; }
 void linux_tty_reset(int group)
 {
     memset(&mode, 0, sizeof(mode));
+    console_mode = 0;
     mode.iflag = ICRNL | 0x400;   /* ICRNL | IXON */
     mode.oflag = OPOST | ONLCR;
     mode.cflag = 0xbf;            /* B38400 | CS8 | CREAD */
@@ -135,7 +138,7 @@ static void input_key(unsigned int key)
 static int editor_mode(void) { return (mode.lflag & (ICANON | ECHO)) == (ICANON | ECHO); }
 void linux_tty_pump(void)
 {
-    if (editor_mode()) return;
+    if (editor_mode() || linux_input_keyboard_open()) return;   /* keys go to /dev/input/event0 */
     for (int i = 0; i < 64; i++) {
         unsigned int key = keyboard_poll();
         if (!key) return;
@@ -267,6 +270,39 @@ int linux_tty_ioctl(unsigned int request, unsigned int argument)
         return 0;
     case 0x5414: case 0x540e: case 0x5422: case 0x5409: case 0x540a: case 0x5425:
         return 0;   /* TIOCSWINSZ, TIOCSCTTY, TIOCNOTTY, TCSBRK, TCXONC, TCSBRKP */
+    /* The console's virtual terminal, as the X server uses it: one VT,
+     * always active; graphics mode keeps the text console off the screen. */
+    case 0x4b3a:   /* KDSETMODE: KD_TEXT 0, KD_GRAPHICS 1 */
+        console_mode = argument == 1;
+        console_hold(console_mode);
+        return 0;
+    case 0x4b3b: case 0x4b44: {   /* KDGETMODE, KDGKBMODE (K_XLATE 1) */
+        if (!linux_user_range(argument, 4)) return -14;
+        unsigned int value = request == 0x4b3b ? (unsigned int)console_mode : 1;
+        memcpy((void *)(uintptr_t)argument, &value, 4);
+        return 0;
+    }
+    case 0x4b45: case 0x4b46: case 0x4b32: case 0x4b33: case 0x4b30: case 0x4b31:
+        return 0;   /* KDSKBMODE, KDGKBMETA..: keys go through /dev/input anyway; KDSETLED.. */
+    case 0x5603: {   /* VT_GETSTATE: active 1, signal 0, state: VT 1 in use */
+        if (!linux_user_range(argument, 6)) return -14;
+        unsigned short state[3] = {1, 0, 2};
+        memcpy((void *)(uintptr_t)argument, state, 6);
+        return 0;
+    }
+    case 0x5600: {   /* VT_OPENQRY: the first free VT is ours */
+        if (!linux_user_range(argument, 4)) return -14;
+        unsigned int vt = 1;
+        memcpy((void *)(uintptr_t)argument, &vt, 4);
+        return 0;
+    }
+    case 0x5601: {   /* VT_GETMODE: automatic switching */
+        if (!linux_user_range(argument, 8)) return -14;
+        memset((void *)(uintptr_t)argument, 0, 8);
+        return 0;
+    }
+    case 0x5602: case 0x5605: case 0x5606: case 0x5607: case 0x5608: case 0x560b:
+        return 0;   /* VT_SETMODE, VT_RELDISP, VT_ACTIVATE, VT_WAITACTIVE, VT_DISALLOCATE, VT_LOCKSWITCH */
     default: {   /* others are noted on the debug console, as missing system calls */
         char note[] = "[linux: tty ioctl 00000000 is missing]\n";
         for (int i = 0; i < 8; i++) note[17 + i] = "0123456789abcdef"[(request >> (28 - 4 * i)) & 15];

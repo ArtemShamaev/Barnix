@@ -18,6 +18,11 @@
 #include "linux_net.h"
 #include "net.h"
 #include "linux_proc.h"
+#include "linux_unix.h"
+#include "linux_input.h"
+#include "console_video.h"
+#include "video_rgb.h"
+#include "audio.h"
 void net_random(void *out, unsigned int length);
 
 /* A deliberately bounded, synchronous Linux i386 ABI. Unsupported operations
@@ -29,6 +34,14 @@ enum { O_ACCMODE = 3, O_WRONLY = 1, O_RDWR = 2, O_CREAT = 64,
        O_EXCL = 128, O_NOCTTY = 256, O_TRUNC = 512, O_APPEND = 1024, O_NONBLOCK = 2048,
        O_LARGEFILE = 32768, O_DIRECTORY = 65536, O_NOFOLLOW = 0400000, O_CLOEXEC = 02000000 };
 enum { PIPE_SIZE = 4096, PIPE_COUNT = 64, IOV_MAX = 1024, PIPE_VECTORS = 64 };
+enum { HARDWARE_FB = 1, HARDWARE_INPUT = 2, HARDWARE_DSP = 10 };
+static int dsp_open;   /* /dev/dsp: its stream's rate, channels and sample format */
+static unsigned int dsp_rate, dsp_channels, dsp_format, dsp_fresh;
+enum { DSP_S16 = 1, DSP_U8, DSP_F32, DSP_S32 };
+static unsigned int dsp_wav_channels;   /* channels in the data (dsp_channels: the first two of them) */
+static unsigned int dsp_buffer_bytes = 65536, dsp_fragment_bytes = 4096, dsp_consumed_base;   /* SETFRAGMENT's ring; GETOPTR counts from RESET */
+static unsigned int dsp_written;   /* frames written since RESET */
+static unsigned int dsp_told_written = ~0U, dsp_told_played;   /* when poll last said "ready" */
 typedef struct {
     unsigned int readers, writers, head, used;
     unsigned char data[PIPE_SIZE];
@@ -68,7 +81,11 @@ static int virtual_file(const char *path)
 }
 typedef struct {
     unsigned int refs, position, flags;
-    int terminal, directory, device, event, semaphore, socket;   /* socket: index + 1 */
+    int terminal, directory, device, event, semaphore, socket, local;   /* socket (IPv4), local (AF_UNIX): index + 1 */
+    int epoll;   /* an epoll instance: index + 1 */
+    int hardware;   /* HARDWARE_FB (/dev/fb0), HARDWARE_INPUT + n (/dev/input/eventN) */
+    int handled;    /* handle is valid: reads go by inode, no path lookup */
+    FsHandle handle;
     unsigned long long counter;   /* eventfd */
     Pipe *pipe;
     char name[PATH_SIZE];
@@ -95,6 +112,14 @@ typedef struct {
     unsigned int fd, table, count, index, offset, total, length;
     IoVector vectors[PIPE_VECTORS];
 } PipeIo;
+/* epoll: the descriptors one instance watches (level-triggered; EPOLLET
+ * is reported like level, EPOLLONESHOT turns the entry off after once). */
+enum { EPOLLS = 32, EPOLL_ITEMS = 64 };
+typedef struct {
+    int used;
+    unsigned int table, count;   /* the file table whose descriptors these are */
+    struct { int fd, off; unsigned int events; unsigned long long data; } items[EPOLL_ITEMS];
+} Epoll;
 /* Taken at boot (linux_state_init): too big for the kernel's bss. A table
  * is a process's file descriptors (threads with CLONE_FILES share one). */
 typedef struct {
@@ -107,6 +132,7 @@ typedef struct {
     OpenFile *table[LINUX_TASK_LIMIT][FD_COUNT];
     unsigned int table_flags[LINUX_TASK_LIMIT][FD_COUNT];
     unsigned int umask[LINUX_TASK_LIMIT];
+    Epoll epolls[EPOLLS];
 } FileState;
 static FileState *state;
 static unsigned int file_task, io_slot;   /* the running thread's table and slot */
@@ -122,11 +148,14 @@ static unsigned int clock_calls;
 int linux_files_state_init(void)
 {
     if (!state) state = memory_kernel_alloc(sizeof(FileState));
-    return state && !linux_proc_init() ? 0 : -12;
+    return state && !linux_proc_init() && !linux_unix_init() ? 0 : -12;
 }
 void linux_syscall_reset(void)
 {
     linux_net_reset();
+    linux_unix_reset();
+    linux_input_reset();
+    linux_dsp_reset();
     clock_calls = 0;
     memset(state, 0, sizeof(*state));
     for (unsigned int slot = 0; slot < LINUX_TASK_LIMIT; slot++) task_umask[slot] = 022;
@@ -155,6 +184,10 @@ static int close_fd(unsigned int fd)
         linux_io_event();
     }
     if (!file->refs && file->socket) { linux_net_close(file->socket - 1); file->socket = 0; }
+    if (!file->refs && file->local) { linux_unix_close(file->local - 1); file->local = 0; }
+    if (!file->refs && file->epoll) { state->epolls[file->epoll - 1].used = 0; file->epoll = 0; }
+    if (!file->refs && file->hardware == HARDWARE_DSP) { audio_stream_close(); dsp_open = 0; file->hardware = 0; }
+    if (!file->refs && file->hardware >= HARDWARE_INPUT) { linux_input_close((unsigned int)file->hardware - HARDWARE_INPUT); file->hardware = 0; }
     files[fd] = 0; descriptor_flags[fd] = 0;
     return 0;
 }
@@ -192,7 +225,7 @@ int linux_files_link(unsigned int table, unsigned int fd, char *out)
     if (!file) return -ENOENT;
     if (file->terminal) strcpy(out, "/dev/tty");
     else if (file->pipe) { strcpy(out, "pipe:["); itoa((int)(file->pipe - pipes) + 1, out + 6); strcat(out, "]"); }
-    else if (file->socket) { strcpy(out, "socket:["); itoa(file->socket, out + 8); strcat(out, "]"); }
+    else if (file->socket || file->local) { strcpy(out, "socket:["); itoa(file->socket + 100 * file->local, out + 8); strcat(out, "]"); }
     else strcpy(out, file->name);
     return 0;
 }
@@ -441,6 +474,9 @@ static int proc_path(char *path, int follow, int *own)
     return kind;
 }
 static int stat_descriptor(unsigned int fd, unsigned int address);
+static int hardware_path(const char *path);
+static int linux_screen(unsigned int *physical, unsigned int *width, unsigned int *height,
+                        unsigned int *pitch, unsigned int *bits, unsigned int *shifts);
 static int stat_path(const char *original, unsigned int address, int follow)
 {
     FsFileInfo info;
@@ -461,13 +497,26 @@ static int stat_path(const char *original, unsigned int address, int follow)
         return copy_stat64(address, &info);
     }
     if (!strcmp(path, "/dev/null") || !strcmp(path, "/dev/zero") || !strcmp(path, "/dev/urandom") ||
-        !strcmp(path, "/dev/random") || !strcmp(path, "/dev/tty")) {
+        !strcmp(path, "/dev/random") || !strcmp(path, "/dev/tty") || hardware_path(path) ||
+        !strcmp(path, "/dev/tty0") || !strcmp(path, "/dev/tty1") || !strcmp(path, "/dev/console")) {
         info.mode = 0020666; info.links = 1; info.inode = 1;
-        return copy_stat64(address, &info);
+        int error = copy_stat64(address, &info);
+        int hardware = hardware_path(path);   /* major, minor: fb 29:0, input 13:64+n, tty 4:n, mem 1:n */
+        unsigned int device = hardware == HARDWARE_DSP ? 14U << 8 | 3 : hardware == HARDWARE_FB ? 29U << 8 : hardware ? 13U << 8 | (64U + (unsigned int)hardware - HARDWARE_INPUT) :
+                              !strncmp(path, "/dev/tty", 8) && path[8] ? 4U << 8 | (unsigned int)(path[8] - '0') :
+                              !strcmp(path, "/dev/tty") ? 5U << 8 : !strcmp(path, "/dev/console") ? 5U << 8 | 1 :
+                              !strcmp(path, "/dev/null") ? 1U << 8 | 3 : !strcmp(path, "/dev/zero") ? 1U << 8 | 5 : 1U << 8 | 9;
+        if (!error) memcpy((void *)(uintptr_t)(address + 32), &device, 4);   /* st_rdev */
+        return error;
     }
     if (virtual_file(path)) {
         info.mode = 0100644; info.links = 1; info.inode = 1;
         info.size = strlen(account_text(virtual_file(path)));
+        return copy_stat64(address, &info);
+    }
+    if (linux_unix_bound(path, 0) && fs_link_info(path, &info)) {   /* a socket's name, kept by the kernel */
+        memset(&info, 0, sizeof(info));
+        info.mode = 0140777; info.links = 1; info.inode = 7; info.uid = info.gid = permissions_uid();
         return copy_stat64(address, &info);
     }
     if (!strcmp(path, "/dev")) {
@@ -506,7 +555,8 @@ static int stat_descriptor(unsigned int fd, unsigned int address)
     FsFileInfo info;
     memset(&info, 0, sizeof(info));
     if (file->device == DEVICE_PROC) return stat_path(file->name, address, 0);
-    if (file->socket) { info.mode = 0140777; info.links = 1; info.inode = 1; }
+    if (file->hardware) return stat_path(file->name, address, 1);   /* the device node, with its numbers */
+    if (file->socket || file->local) { info.mode = 0140777; info.links = 1; info.inode = 1; }
     else if (file->device >= DEVICE_PASSWD) { info.mode = 0100644; info.links = 1; info.inode = 1; info.size = strlen(account_text(file->device)); }
     else if (file->terminal || file->device) { info.mode = 0020666; info.links = 1; info.inode = 1; }
     else if (file->pipe) { info.mode = 0010600; info.links = 1; info.size = file->pipe->used; }
@@ -576,9 +626,28 @@ static int open_path(char *path, unsigned int b, unsigned int create_mode)
         descriptor_flags[fd] = (b & O_CLOEXEC) ? 1 : 0;
         return fd;
     }
+    int hardware = hardware_path(path);
+    if (hardware) {
+        if (hardware == HARDWARE_DSP) {   /* one stream: 48 kHz 16-bit stereo until set otherwise */
+            if (dsp_open) return -16;   /* EBUSY */
+            if (audio_stream_open(48000, 2)) return -19;
+            dsp_open = 1; dsp_rate = 48000; dsp_channels = dsp_wav_channels = 2; dsp_format = DSP_S16; dsp_fresh = 1;
+            dsp_written = 0; dsp_consumed_base = 0; dsp_buffer_bytes = 65536; dsp_fragment_bytes = 4096; dsp_told_written = ~0U;
+        }
+        else if (hardware >= HARDWARE_INPUT && linux_input_open((unsigned int)hardware - HARDWARE_INPUT)) return -ENOENT;
+        if (hardware == HARDWARE_FB) { unsigned int f[8]; if (linux_screen(f, f + 1, f + 2, f + 3, f + 4, f + 5)) return -19; }
+        memset(file, 0, sizeof(*file));
+        file->refs = 1; file->flags = b & (O_ACCMODE | O_NONBLOCK);
+        file->hardware = hardware;
+        strcpy(file->name, path);
+        files[fd] = file;
+        descriptor_flags[fd] = (b & O_CLOEXEC) ? 1 : 0;
+        return fd;
+    }
     int device = !strcmp(path, "/dev/null") ? DEVICE_NULL : !strcmp(path, "/dev/zero") ? DEVICE_ZERO :
                  !strcmp(path, "/dev/urandom") || !strcmp(path, "/dev/random") ? DEVICE_RANDOM : 0;
-    int terminal = !strcmp(path, "/dev/tty") || !strcmp(path, "/dev/console");
+    int terminal = !strcmp(path, "/dev/tty") || !strcmp(path, "/dev/console") || !strcmp(path, "/dev/tty0") ||
+                   !strcmp(path, "/dev/tty1");
     if (!device && virtual_file(path)) {
         if (b & O_ACCMODE) return -EACCES;
         device = virtual_file(path);
@@ -608,10 +677,252 @@ static int open_path(char *path, unsigned int b, unsigned int create_mode)
     file->refs = 1; file->flags = b & (O_ACCMODE | O_APPEND | O_NONBLOCK | O_LARGEFILE | O_DIRECTORY);
     file->device = device; file->terminal = terminal;
     strcpy(file->name, path);
+    if (!device && !terminal && !file->directory && (b & O_ACCMODE) != O_WRONLY)
+        file->handled = !fs_open_read(path, &file->handle);
     files[fd] = file;
     descriptor_flags[fd] = (b & O_CLOEXEC) ? 1 : 0;
     return fd;
 }
+/* The screen for /dev/fb0: the boot framebuffer (UEFI) or, on a BIOS boot,
+ * QEMU's Bochs adapter switched to graphics; linux_screen_release goes back. */
+static int screen_graphics;
+static int linux_screen(unsigned int *physical, unsigned int *width, unsigned int *height,
+                        unsigned int *pitch, unsigned int *bits, unsigned int *shifts)
+{
+    if (!console_framebuffer(physical, width, height, pitch, bits, shifts)) return 0;
+    if (video_linux_framebuffer(physical, width, height, pitch)) return -1;
+    screen_graphics = 1;
+    *bits = 32; shifts[0] = 16; shifts[1] = 8; shifts[2] = 0;
+    return 0;
+}
+void linux_screen_release(void)
+{
+    if (screen_graphics) { screen_graphics = 0; video_leave(); }
+}
+/* The devices of the screen and input (linux_input.c): 0 for other paths. */
+static int hardware_path(const char *path)
+{
+    if (!strcmp(path, "/dev/fb0")) return HARDWARE_FB;
+    if (!strcmp(path, "/dev/input/event0")) return HARDWARE_INPUT;
+    if (!strcmp(path, "/dev/input/event1")) return HARDWARE_INPUT + 1;
+    if (!strcmp(path, "/dev/dsp") || !strcmp(path, "/dev/audio")) return HARDWARE_DSP;
+    return 0;
+}
+/* /dev/dsp (OSS): one stream of 16-bit samples into the Barnix mixer. */
+void linux_dsp_reset(void) { if (dsp_open) audio_stream_close(); dsp_open = 0; }
+/* A WAV header first (ALSA's file plugin, aplay > /dev/dsp): its format. */
+static unsigned int dsp_header(const unsigned char *data, unsigned int count)
+{
+    if (count < 44 || memcmp(data, "RIFF", 4) || memcmp(data + 8, "WAVE", 4)) return 0;
+    unsigned int at = 12;
+    while (at + 8 <= count) {
+        unsigned int size = data[at + 4] | data[at + 5] << 8 | data[at + 6] << 16 | (unsigned int)data[at + 7] << 24;
+        if (!memcmp(data + at, "fmt ", 4) && at + 24 <= count) {
+            unsigned int tag = data[at + 8] | data[at + 9] << 8, channels = data[at + 10] | data[at + 11] << 8;
+            unsigned int rate = data[at + 12] | data[at + 13] << 8 | data[at + 14] << 16 | (unsigned int)data[at + 15] << 24;
+            unsigned int bits = data[at + 22] | data[at + 23] << 8;
+            if (tag == 0xfffe && at + 40 <= count) tag = data[at + 32] | data[at + 33] << 8;   /* EXTENSIBLE */
+            dsp_format = tag == 3 && bits == 32 ? DSP_F32 : bits == 8 ? DSP_U8 : bits == 32 ? DSP_S32 : DSP_S16;
+            dsp_channels = channels >= 2 ? 2 : 1;   /* more channels: the first two */
+            dsp_rate = rate < 4000 ? 4000 : rate > 96000 ? 96000 : rate;
+            dsp_wav_channels = channels ? channels : 1;
+            audio_stream_open(dsp_rate, dsp_channels);
+        }
+        if (!memcmp(data + at, "data", 4)) return at + 8;
+        if (size > count) break;
+        at += 8 + ((size + 1) & ~1U);
+    }
+    return 0;
+}
+/* Room for a fragment in the ring the program sees (SETFRAGMENT). ALSA's
+ * plugin waits until its own threshold (a period) is free: a writer told
+ * "ready" that wrote nothing is told so again only after the card played
+ * another fragment, or its wait loop would spin without sleeping. */
+static int dsp_ready(int telling)
+{
+    unsigned int frame = (dsp_format == DSP_U8 ? 1 : dsp_format == DSP_S16 ? 2 : 4) * dsp_wav_channels;
+    unsigned int played = audio_stream_consumed() - dsp_consumed_base, pending = dsp_written - played;
+    if (dsp_written < played) pending = 0;
+    if (!audio_stream_space() || pending * frame + dsp_fragment_bytes > dsp_buffer_bytes) return 0;
+    if (dsp_told_written == dsp_written &&   /* nothing written since "ready": */
+        (pending ? (played - dsp_told_played) * frame < dsp_fragment_bytes   /* a fragment more played, */
+                 : played == dsp_told_played)) return 0;                       /* or the last of it (a drain) */
+    if (telling) { dsp_told_written = dsp_written; dsp_told_played = played; }
+    return 1;
+}
+static int dsp_writable(void) { return dsp_ready(1); }
+/* The timer: 1 when /dev/dsp just got room (its writer waits in poll). */
+int linux_dsp_active(void)
+{
+    static int was;
+    if (!dsp_open) return was = 0;
+    int now = dsp_ready(0), woke = now && !was;
+    was = now;
+    return woke;
+}
+static int dsp_write(const unsigned char *data, unsigned int count, int nonblocking)
+{
+    unsigned int skip = 0;
+    if (dsp_fresh) { dsp_fresh = 0; dsp_wav_channels = dsp_channels; skip = dsp_header(data, count); }
+    unsigned int sample = dsp_format == DSP_U8 ? 1 : dsp_format == DSP_S16 ? 2 : 4;
+    unsigned int frame = sample * dsp_wav_channels, frames = (count - skip) / frame;
+    if (!frames) return (int)count;   /* only a header, or part of a frame: taken */
+    if (frames > 2048) frames = 2048;
+    static short converted[2048 * 2];
+    const unsigned char *in = data + skip;
+    for (unsigned int f = 0; f < frames; f++)
+        for (unsigned int c = 0; c < dsp_channels; c++) {
+            const unsigned char *p = in + f * frame + c * sample;
+            int v;
+            if (dsp_format == DSP_U8) v = (p[0] - 128) << 8;
+            else if (dsp_format == DSP_S16) v = (short)(p[0] | p[1] << 8);
+            else if (dsp_format == DSP_S32) v = (int)(p[0] | p[1] << 8 | p[2] << 16 | (unsigned int)p[3] << 24) >> 16;
+            else {   /* float -1..1, without the FPU (the kernel keeps away from it) */
+                unsigned int bits = p[0] | p[1] << 8 | p[2] << 16 | (unsigned int)p[3] << 24;
+                int exponent = (int)(bits >> 23 & 255) - 127;
+                unsigned int mantissa = (bits & 0x7fffffU) | 0x800000U, shift = (unsigned int)(8 - exponent);
+                v = exponent >= 0 ? 32767 : shift >= 32 ? 0 : (int)(mantissa >> shift);   /* x 2^15 */
+                if (v > 32767) v = 32767;
+                if (bits >> 31) v = -v;
+            }
+            converted[f * dsp_channels + c] = (short)v;
+        }
+    unsigned int taken = audio_stream_write(converted, frames);
+    dsp_written += taken;
+    if (taken) return (int)(skip + taken * frame);
+    if (nonblocking) return -EAGAIN;
+    linux_io_deadline = linux_task_deadline(10);   /* the card plays about 10 ms meanwhile */
+    return LINUX_IO_BLOCK;
+}
+static int dsp_ioctl(unsigned int request, unsigned int argument)
+{
+    unsigned int value = 0;
+    int in = (request >> 30) & 1, out = (request >> 30) & 2;   /* _IOW writes the argument, _IOR reads it */
+    if ((in || out) && !linux_user_range(argument, (request >> 16) & 0x3fff)) return -EFAULT;
+    if (in) memcpy(&value, (const void *)(uintptr_t)argument, 4);
+    switch (request & 0xffff) {
+    case 0x5000:   /* RESET: what waits is dropped, the position starts again */
+        audio_stream_open(dsp_rate, dsp_channels);
+        dsp_consumed_base = audio_stream_consumed(); dsp_written = 0; dsp_told_written = ~0U;
+        return 0;
+    case 0x5001:   /* SYNC: until everything written has played */
+        if (!audio_stream_queued()) return 0;
+        linux_io_deadline = linux_task_deadline(10);
+        return LINUX_IO_BLOCK;
+    case 0x5008: case 0x5010: return 0;   /* POST, SETTRIGGER: output always runs */
+    case 0x5012: {   /* GETOPTR: bytes played, fragments, position in the ring */
+        unsigned int frame = (dsp_format == DSP_U8 ? 1 : dsp_format == DSP_S16 ? 2 : 4) * dsp_wav_channels;
+        unsigned int bytes = (audio_stream_consumed() - dsp_consumed_base) * frame;
+        unsigned int info[3] = {bytes, 0, bytes % dsp_buffer_bytes};
+        memcpy((void *)(uintptr_t)argument, info, 12);
+        return 0;
+    }
+    case 0x5002:   /* SPEED */
+        if (value < 4000) value = 4000;
+        if (value > 96000) value = 96000;
+        dsp_rate = value; audio_stream_open(dsp_rate, dsp_channels);
+        break;
+    case 0x5003: value = value ? 2 : 1;   /* STEREO */
+        /* fall through */
+    case 0x5006:   /* CHANNELS */
+        if (value < 1) value = 1;
+        if (value > 2) value = 2;
+        dsp_channels = dsp_wav_channels = value; audio_stream_open(dsp_rate, dsp_channels);
+        if ((request & 0xffff) == 0x5003) value -= 1;
+        break;
+    case 0x5005:   /* SETFMT: U8 8, S16_LE 0x10, S32_LE 0x1000; others become S16_LE */
+        dsp_format = value == 8 ? DSP_U8 : value == 0x1000 ? DSP_S32 : DSP_S16;
+        value = dsp_format == DSP_U8 ? 8 : dsp_format == DSP_S32 ? 0x1000 : 0x10;
+        break;
+    case 0x500b: value = 0x10 | 8; break;   /* GETFMTS: S16_LE, U8 (S32 by SETFMT only) */
+    case 0x5004: value = 4096; break;                /* GETBLKSIZE */
+    case 0x500a: {   /* SETFRAGMENT: 2^size bytes x count */
+        unsigned int size = value & 0xffff, count = value >> 16;
+        if (size < 4 || size > 20 || count < 2) return -LINUX_EINVAL;
+        dsp_buffer_bytes = (1U << size) * count; dsp_fragment_bytes = 1U << size;
+        break;
+    }
+    case 0x500f: value = 0x1000; break;              /* GETCAPS: DSP_CAP_TRIGGER */
+    case 0x500c: {   /* GETOSPACE: fragments, fragstotal, fragsize, bytes */
+        unsigned int space = audio_stream_space() * 2 * dsp_channels;
+        unsigned int info[4] = {space / 4096, 16384U * 2 * dsp_channels / 4096, 4096, space};
+        memcpy((void *)(uintptr_t)argument, info, 16);
+        return 0;
+    }
+    case 0x5017: value = audio_stream_queued() * 2 * dsp_channels; break;   /* GETODELAY */
+    default: return -ENOTTY;
+    }
+    if (out) memcpy((void *)(uintptr_t)argument, &value, 4);
+    return 0;
+}
+/* /dev/fb0's ioctls: the mode is the one Barnix booted with. */
+static int framebuffer_ioctl(unsigned int request, unsigned int argument)
+{
+    unsigned int physical, width, height, pitch, bits, shifts[3];
+    if (linux_screen(&physical, &width, &height, &pitch, &bits, shifts)) return -19;
+    if (request == 0x4600 || request == 0x4601) {   /* FBIOGET_VSCREENINFO, FBIOPUT_VSCREENINFO (kept) */
+        unsigned int var[40];
+        memset(var, 0, sizeof(var));
+        var[0] = var[2] = width; var[1] = var[3] = height; var[6] = bits;
+        var[8] = shifts[0]; var[9] = 8; var[11] = shifts[1]; var[12] = 8; var[14] = shifts[2]; var[15] = 8;
+        var[22] = var[23] = 0xffffffffU;   /* size in mm: unknown */
+        var[25] = 10000;                   /* pixclock (ps): 100 MHz, about 60 Hz */
+        if (!linux_user_range(argument, sizeof(var))) return -EFAULT;
+        memcpy((void *)(uintptr_t)argument, var, sizeof(var));
+        return 0;
+    }
+    if (request == 0x4602) {   /* FBIOGET_FSCREENINFO */
+        unsigned char fix[68];
+        memset(fix, 0, sizeof(fix));
+        memcpy(fix, "Barnix FB", 9);
+        unsigned int length = pitch * height, visual = 2;   /* FB_VISUAL_TRUECOLOR */
+        memcpy(fix + 16, &physical, 4); memcpy(fix + 20, &length, 4); memcpy(fix + 32, &visual, 4);
+        memcpy(fix + 44, &pitch, 4);
+        if (!linux_user_range(argument, sizeof(fix))) return -EFAULT;
+        memcpy((void *)(uintptr_t)argument, fix, sizeof(fix));
+        return 0;
+    }
+    if (request == 0x460f) {   /* FBIOGET_CON2FBMAP: every console is fb0 */
+        if (!linux_user_range(argument, 8)) return -EFAULT;
+        ((unsigned int *)(uintptr_t)argument)[1] = 0;
+        return 0;
+    }
+    if (request == 0x4606 || request == 0x4611 || request == 0x4605) return 0;   /* PAN_DISPLAY, BLANK, PUTCMAP */
+    return -ENOTTY;
+}
+static int virtual_text(const OpenFile *file, const char **text);
+/* An open file's size (lseek SEEK_END). */
+static int file_size(OpenFile *file)
+{
+    const char *text;
+    if (file->directory) return 0;
+    if (file->device >= DEVICE_PASSWD) return virtual_text(file, &text);
+    int size = file->handled ? fs_handle_size(&file->handle) : -1;
+    return size >= 0 ? size : fs_file_size(file->name);
+}
+/* A socket's calls: IPv4 ones go to linux_net.c, local ones to linux_unix.c. */
+static int sock_send(OpenFile *f, const unsigned char *data, unsigned int count, int nonblocking,
+                     unsigned int address, unsigned int length)
+{ return f->local ? linux_unix_send(f->local - 1, data, count, nonblocking, address, length)
+                  : linux_net_send(f->socket - 1, data, count, nonblocking, address, length); }
+static int sock_receive(OpenFile *f, unsigned char *data, unsigned int count, int nonblocking, int peek,
+                        unsigned int address, unsigned int length_address)
+{ return f->local ? linux_unix_receive(f->local - 1, data, count, nonblocking, peek, address, length_address)
+                  : linux_net_receive(f->socket - 1, data, count, nonblocking, peek, address, length_address); }
+static int sock_bind(OpenFile *f, unsigned int address, unsigned int length)
+{ return f->local ? linux_unix_bind(f->local - 1, address, length) : linux_net_bind(f->socket - 1, address, length); }
+static int sock_connect(OpenFile *f, unsigned int address, unsigned int length, int nonblocking)
+{ return f->local ? linux_unix_connect(f->local - 1, address, length, nonblocking)
+                  : linux_net_connect(f->socket - 1, address, length, nonblocking); }
+static int sock_option(OpenFile *f, unsigned int level, unsigned int name, unsigned int value,
+                       unsigned int length_address, int get)
+{ return f->local ? linux_unix_option(f->local - 1, level, name, value, length_address, get)
+                  : linux_net_option(f->socket - 1, level, name, value, length_address, get); }
+static int sock_name(OpenFile *f, int peer, unsigned int address, unsigned int length_address)
+{ return f->local ? linux_unix_name(f->local - 1, peer, address, length_address)
+                  : linux_net_name(f->socket - 1, peer, address, length_address); }
+static int sock_shutdown(OpenFile *f, unsigned int how)
+{ return f->local ? linux_unix_shutdown(f->local - 1, how) : linux_net_shutdown(f->socket - 1, how); }
 /* Text the kernel makes for a file (accounts, /proc): its size, -ENOENT
  * when the /proc entry went away (the process ended). */
 static int virtual_text(const OpenFile *file, const char **text)
@@ -649,11 +960,27 @@ static int transfer(unsigned int fd, unsigned int address, unsigned int count, i
         else net_random(data, count);
         return (int)count;
     }
+    if (file->hardware == HARDWARE_DSP)
+        return writing ? dsp_write(data, count, (file->flags & O_NONBLOCK) != 0) : 0;
+    if (file->hardware >= HARDWARE_INPUT)
+        return writing ? (int)count : linux_input_read((unsigned int)file->hardware - HARDWARE_INPUT, data, count,
+                                                       (file->flags & O_NONBLOCK) != 0);
+    if (file->hardware == HARDWARE_FB) {   /* bytes of the frame at the position */
+        unsigned int physical, width, height, pitch, bits, shifts[3];
+        linux_screen(&physical, &width, &height, &pitch, &bits, shifts);
+        unsigned int size = pitch * height;
+        if (file->position >= size) return writing ? -28 : 0;   /* ENOSPC */
+        unsigned int n = size - file->position < count ? size - file->position : count;
+        if (writing) memcpy((void *)(uintptr_t)(physical + file->position), data, n);
+        else memcpy(data, (const void *)(uintptr_t)(physical + file->position), n);
+        file->position += n;
+        return (int)n;
+    }
     if (file->terminal)
         return writing ? linux_tty_write(data, count) : linux_tty_read(data, count, (file->flags & O_NONBLOCK) != 0);
-    if (file->socket)
-        return writing ? linux_net_send(file->socket - 1, data, count, (file->flags & O_NONBLOCK) != 0, 0, 0)
-                       : linux_net_receive(file->socket - 1, data, count, (file->flags & O_NONBLOCK) != 0, 0, 0, 0);
+    if (file->socket || file->local)
+        return writing ? sock_send(file, data, count, (file->flags & O_NONBLOCK) != 0, 0, 0)
+                       : sock_receive(file, data, count, (file->flags & O_NONBLOCK) != 0, 0, 0, 0);
     if (file->event) {   /* eventfd: 8-byte counter */
         if (count < 8) return -LINUX_EINVAL;
         unsigned long long value;
@@ -676,7 +1003,8 @@ static int transfer(unsigned int fd, unsigned int address, unsigned int count, i
         return 8;
     }
     if (!writing) {
-        int got = fs_read(file->name, file->position, data, count);
+        int got = file->handled ? fs_read_handle(&file->handle, file->position, data, count) : -1;
+        if (got < 0) got = fs_read(file->name, file->position, data, count);
         if (got < 0) return -EIO;
         file->position += got;
         return got;
@@ -690,7 +1018,7 @@ static int transfer(unsigned int fd, unsigned int address, unsigned int count, i
 static OpenFile *socket_file(unsigned int fd, int *error)
 {
     OpenFile *file = get_file(fd);
-    *error = !file ? -LINUX_EBADF : !file->socket ? -88 : 0;   /* ENOTSOCK */
+    *error = !file ? -LINUX_EBADF : !file->socket && !file->local ? -88 : 0;   /* ENOTSOCK */
     return *error ? 0 : file;
 }
 /* msghdr (i386): name, namelen, iov, iovlen, control, controllen, flags. */
@@ -711,12 +1039,12 @@ static int message_io(OpenFile *file, unsigned int header, unsigned int flags, i
             memcpy(bounce + total, (const void *)(uintptr_t)iov[i * 2], (int)n);
             total += n;
         }
-        return linux_net_send(file->socket - 1, bounce, total, nonblocking, m[0], m[1]);
+        return sock_send(file, bounce, total, nonblocking, m[0], m[1]);
     }
     for (unsigned int i = 0; i < m[3]; i++) total += iov[i * 2 + 1];
     if (total > sizeof(bounce)) total = sizeof(bounce);
     unsigned int length_address = header + 4;   /* namelen, updated in place */
-    int got = linux_net_receive(file->socket - 1, bounce, total, nonblocking, (flags & 2) != 0,
+    int got = sock_receive(file, bounce, total, nonblocking, (flags & 2) != 0,
                                 m[0], m[0] ? length_address : 0);
     if (got < 0) return got;
     unsigned int at = 0;
@@ -731,44 +1059,82 @@ static int message_io(OpenFile *file, unsigned int header, unsigned int flags, i
     memcpy((void *)(uintptr_t)(header + 24), &zero, 4);
     return got;
 }
+/* A descriptor for a new socket (flags: SOCK_NONBLOCK, SOCK_CLOEXEC). */
+static int socket_descriptor(int index, int local, unsigned int flags)
+{
+    int fd = free_fd(0);
+    if (fd < 0) return fd;
+    OpenFile *slot = 0;
+    for (int i = 0; i < FILE_COUNT; i++) if (!descriptions[i].refs) { slot = &descriptions[i]; break; }
+    if (!slot) return -ENFILE;
+    memset(slot, 0, sizeof(*slot));
+    slot->refs = 1;
+    if (local) slot->local = index + 1; else slot->socket = index + 1;
+    slot->flags = O_RDWR | (flags & O_NONBLOCK);
+    strcpy(slot->name, "socket:[1]");
+    files[fd] = slot; descriptor_flags[fd] = flags & O_CLOEXEC ? 1 : 0;
+    return fd;
+}
 static int socket_call(unsigned int number, const unsigned int *args)
 {
     int error;
     OpenFile *file;
     switch (number) {
     case 359: {   /* socket(family, type, protocol) */
-        int index = linux_net_socket(args[0], args[1], args[2]);
+        int local = args[0] == 1;   /* AF_UNIX */
+        int index = local ? linux_unix_socket(args[1]) : linux_net_socket(args[0], args[1], args[2]);
         if (index < 0) return index;
-        int fd = free_fd(0);
-        OpenFile *slot = 0;
-        for (int i = 0; i < FILE_COUNT && fd >= 0; i++) if (!descriptions[i].refs) { slot = &descriptions[i]; break; }
-        if (fd < 0 || !slot) { linux_net_close(index); return fd < 0 ? fd : -ENFILE; }
-        memset(slot, 0, sizeof(*slot));
-        slot->refs = 1; slot->socket = index + 1;
-        slot->flags = O_RDWR | (args[1] & O_NONBLOCK);
-        strcpy(slot->name, "socket:[1]");
-        files[fd] = slot; descriptor_flags[fd] = args[1] & O_CLOEXEC ? 1 : 0;
+        int fd = socket_descriptor(index, local, args[1]);
+        if (fd < 0) { if (local) linux_unix_close(index); else linux_net_close(index); }
         return fd;
     }
-    case 360: return -97;   /* socketpair: AF_UNIX is not there yet */
-    case 363: case 364: return -95;   /* listen, accept4: no servers yet (EOPNOTSUPP) */
-    case 361: if (!(file = socket_file(args[0], &error))) return error; return linux_net_bind(file->socket - 1, args[1], args[2]);
+    case 360: {   /* socketpair(AF_UNIX, type, protocol, fds) */
+        if (args[0] != 1) return -95;   /* EOPNOTSUPP */
+        if (!linux_user_range(args[3], 8)) return -EFAULT;
+        int ends[2];
+        error = linux_unix_pair(args[1], ends);
+        if (error) return error;
+        int fds[2];
+        fds[0] = socket_descriptor(ends[0], 1, args[1]);
+        fds[1] = fds[0] < 0 ? fds[0] : socket_descriptor(ends[1], 1, args[1]);
+        if (fds[1] < 0) {
+            if (fds[0] >= 0) close_fd((unsigned int)fds[0]); else linux_unix_close(ends[0]);
+            linux_unix_close(ends[1]);
+            return fds[1];
+        }
+        memcpy((void *)(uintptr_t)args[3], fds, 8);
+        return 0;
+    }
+    case 363:   /* listen */
+        if (!(file = socket_file(args[0], &error))) return error;
+        return file->local ? linux_unix_listen(file->local - 1, args[1]) : -95;
+    case 364: {   /* accept4(fd, address, length, flags) */
+        if (!(file = socket_file(args[0], &error))) return error;
+        if (!file->local) return -95;   /* no IPv4 servers yet */
+        if (args[3] & ~(O_NONBLOCK | O_CLOEXEC)) return -LINUX_EINVAL;
+        int index = linux_unix_accept(file->local - 1, (file->flags & O_NONBLOCK) != 0, args[1], args[2]);
+        if (index < 0) return index;
+        int fd = socket_descriptor(index, 1, args[3]);
+        if (fd < 0) linux_unix_close(index);
+        return fd;
+    }
+    case 361: if (!(file = socket_file(args[0], &error))) return error; return sock_bind(file, args[1], args[2]);
     case 362: if (!(file = socket_file(args[0], &error))) return error;
-        return linux_net_connect(file->socket - 1, args[1], args[2], (file->flags & O_NONBLOCK) != 0);
+        return sock_connect(file, args[1], args[2], (file->flags & O_NONBLOCK) != 0);
     case 365: case 366: if (!(file = socket_file(args[0], &error))) return error;
-        return linux_net_option(file->socket - 1, args[1], args[2], args[3], args[4], number == 365);
+        return sock_option(file, args[1], args[2], args[3], args[4], number == 365);
     case 367: case 368: if (!(file = socket_file(args[0], &error))) return error;
-        return linux_net_name(file->socket - 1, number == 368, args[1], args[2]);
+        return sock_name(file, number == 368, args[1], args[2]);
     case 369: {   /* sendto(fd, buffer, length, flags, address, address length) */
         if (!(file = socket_file(args[0], &error))) return error;
         if (args[2] && !linux_user_range(args[1], args[2])) return -EFAULT;
-        return linux_net_send(file->socket - 1, (const unsigned char *)(uintptr_t)args[1], args[2],
+        return sock_send(file, (const unsigned char *)(uintptr_t)args[1], args[2],
                               (file->flags & O_NONBLOCK) || (args[3] & 0x40), args[4], args[5]);
     }
     case 371: {   /* recvfrom(fd, buffer, length, flags, address, address length) */
         if (!(file = socket_file(args[0], &error))) return error;
         if (args[2] && !linux_user_range(args[1], args[2])) return -EFAULT;
-        return linux_net_receive(file->socket - 1, (unsigned char *)(uintptr_t)args[1], args[2],
+        return sock_receive(file, (unsigned char *)(uintptr_t)args[1], args[2],
                                  (file->flags & O_NONBLOCK) || (args[3] & 0x40), (args[3] & 2) != 0, args[4], args[5]);
     }
     case 370: case 372: if (!(file = socket_file(args[0], &error))) return error;
@@ -785,9 +1151,99 @@ static int socket_call(unsigned int number, const unsigned int *args)
         }
         return (int)done;
     }
-    case 373: if (!(file = socket_file(args[0], &error))) return error; return linux_net_shutdown(file->socket - 1, args[1]);
+    case 373: if (!(file = socket_file(args[0], &error))) return error; return sock_shutdown(file, args[1]);
     }
     return -LINUX_ENOSYS;
+}
+static unsigned int file_ready(unsigned int fd);
+/* Entries of an epoll instance that are ready, written to out (12-byte
+ * i386 epoll_event) up to capacity; out 0 just counts. */
+static int epoll_collect(unsigned int index, unsigned char *out, unsigned int capacity)
+{
+    Epoll *e = &state->epolls[index];
+    unsigned int previous = file_task, found = 0;
+    file_task = e->table;   /* its descriptors, whoever waits */
+    for (unsigned int i = 0; i < e->count && found < capacity; i++) {
+        if (e->items[i].off) continue;
+        if (!get_file((unsigned int)e->items[i].fd)) {   /* closed: Linux forgets it */
+            e->items[i--] = e->items[--e->count];
+            continue;
+        }
+        unsigned int bits = file_ready((unsigned int)e->items[i].fd);
+        unsigned int got = bits & (e->items[i].events | 8U | 16U) & 0x3fU;
+        if ((e->items[i].events & 0x2000U) && (bits & 16U)) got |= 0x2000U;   /* EPOLLRDHUP */
+        if (!got) continue;
+        if (out) {
+            memcpy(out + found * 12, &got, 4);
+            memcpy(out + found * 12 + 4, &e->items[i].data, 8);
+            if (e->items[i].events & (1U << 30)) e->items[i].off = 1;   /* EPOLLONESHOT */
+        }
+        found++;
+    }
+    file_task = previous;
+    return (int)found;
+}
+static int epoll_ready(unsigned int index) { return epoll_collect(index, 0, EPOLL_ITEMS) > 0; }
+static int epoll_create(unsigned int flags)
+{
+    if (flags & ~O_CLOEXEC) return -LINUX_EINVAL;
+    unsigned int index = 0;
+    while (index < EPOLLS && state->epolls[index].used) index++;
+    if (index == EPOLLS) return -ENFILE;
+    int fd = free_fd(0);
+    if (fd < 0) return fd;
+    OpenFile *slot = 0;
+    for (int i = 0; i < FILE_COUNT; i++) if (!descriptions[i].refs) { slot = &descriptions[i]; break; }
+    if (!slot) return -ENFILE;
+    memset(&state->epolls[index], 0, sizeof(Epoll));
+    state->epolls[index].used = 1; state->epolls[index].table = file_task;
+    memset(slot, 0, sizeof(*slot));
+    slot->refs = 1; slot->epoll = (int)index + 1; slot->flags = O_RDWR;
+    strcpy(slot->name, "anon_inode:[eventpoll]");
+    files[fd] = slot; descriptor_flags[fd] = flags & O_CLOEXEC ? 1 : 0;
+    return fd;
+}
+static int epoll_control(unsigned int epfd, unsigned int op, unsigned int fd, unsigned int event)
+{
+    OpenFile *file = get_file(epfd);
+    if (!file) return -LINUX_EBADF;
+    if (!file->epoll || epfd == fd) return -LINUX_EINVAL;
+    if (!get_file(fd)) return -LINUX_EBADF;
+    if (get_file(fd)->directory || (!get_file(fd)->pipe && !get_file(fd)->socket && !get_file(fd)->local &&
+        !get_file(fd)->terminal && !get_file(fd)->event && !get_file(fd)->epoll && !get_file(fd)->device &&
+        !get_file(fd)->hardware))
+        return -1;   /* EPERM: regular files are always ready, Linux refuses them */
+    Epoll *e = &state->epolls[file->epoll - 1];
+    unsigned int at = 0;
+    while (at < e->count && e->items[at].fd != (int)fd) at++;
+    if (op == 2) {   /* EPOLL_CTL_DEL */
+        if (at == e->count) return -ENOENT;
+        e->items[at] = e->items[--e->count];
+        return 0;
+    }
+    if (op != 1 && op != 3) return -LINUX_EINVAL;
+    if (!linux_user_range(event, 12)) return -EFAULT;
+    if (op == 1 && at < e->count) return -17;   /* EEXIST */
+    if (op == 3 && at == e->count) return -ENOENT;
+    if (op == 1) { if (e->count == EPOLL_ITEMS) return -28; e->count++; }   /* ENOSPC */
+    e->items[at].fd = (int)fd; e->items[at].off = 0;
+    memcpy(&e->items[at].events, (const void *)(uintptr_t)event, 4);
+    memcpy(&e->items[at].data, (const void *)(uintptr_t)(event + 4), 8);
+    return 0;
+}
+static int epoll_wait(unsigned int epfd, unsigned int events, unsigned int maximum, unsigned int deadline,
+                      int immediate, int forever)
+{
+    OpenFile *file = get_file(epfd);
+    if (!file) return -LINUX_EBADF;
+    if (!file->epoll || !maximum || maximum > 0x7fffffffU / 12) return -LINUX_EINVAL;
+    if (!linux_user_range(events, maximum * 12)) return -EFAULT;
+    int found = epoll_collect(file->epoll - 1, (unsigned char *)(uintptr_t)events, maximum);
+    if (found || immediate) return found;
+    if (linux_signal_pending()) return -4;
+    if (!forever && (!deadline || linux_task_expired(deadline))) return 0;
+    linux_io_deadline = forever ? 0 : deadline;
+    return LINUX_IO_BLOCK;
 }
 /* What fd is ready for (poll bits: IN 1, OUT 4, ERR 8, HUP 16, NVAL 32). */
 static unsigned int file_ready(unsigned int fd)
@@ -797,6 +1253,11 @@ static unsigned int file_ready(unsigned int fd)
     if (file->terminal) return (linux_tty_readable() ? 1U : 0U) | 4U;
     if (file->event) return (file->counter ? 1U : 0U) | 4U;
     if (file->socket) return linux_net_ready(file->socket - 1);
+    if (file->local) return linux_unix_ready(file->local - 1);
+    if (file->epoll) return epoll_ready(file->epoll - 1) ? 1U : 0U;
+    if (file->hardware == HARDWARE_DSP) return dsp_writable() ? 4U : 0U;
+    if (file->hardware >= HARDWARE_INPUT) return linux_input_ready((unsigned int)file->hardware - HARDWARE_INPUT);
+    if (file->hardware) return 5;
     if (file->pipe) {
         Pipe *pipe = file->pipe;
         if (file->flags & O_ACCMODE) return pipe->readers ? (PIPE_SIZE - pipe->used ? 4U : 0U) : 8U;
@@ -876,6 +1337,20 @@ static int map_memory(unsigned int address, unsigned int length, unsigned int pr
         file = get_file(fd);
         if (!file) return -LINUX_EBADF;
         if (file->device == DEVICE_ZERO) file = 0;   /* /dev/zero: anonymous memory */
+        else if (file->hardware == HARDWARE_FB) {   /* the screen itself */
+            unsigned int physical, width, height, pitch, bits, shifts[3];
+            if (linux_screen(&physical, &width, &height, &pitch, &bits, shifts)) return -19;
+            unsigned int size = (pitch * height + 4095U) & ~4095U;
+            if (page_offset * 4096U >= size || length > size - page_offset * 4096U) return -LINUX_EINVAL;
+            int mapped = linux_memory_map(address, length, prot, flags, 0);
+            if ((unsigned int)mapped >= 0xfffff000U) return mapped;
+            if (linux_memory_device((unsigned int)mapped, (length + 4095U) & ~4095U, physical + page_offset * 4096U, prot)) {
+                linux_memory_unmap((unsigned int)mapped, length);
+                return -12;
+            }
+            console_hold(1);   /* the program draws the screen now */
+            return mapped;
+        }
         else if (file->directory || file->terminal || file->pipe || file->device ||
                  (file->flags & O_ACCMODE) == O_WRONLY) return -19;   /* ENODEV */
         if (page_offset > 0xfffffU) return -LINUX_EINVAL;
@@ -884,7 +1359,8 @@ static int map_memory(unsigned int address, unsigned int length, unsigned int pr
     if ((unsigned int)mapped >= 0xfffff000U) return mapped;
     if (file) {
         if (!linux_user_range((unsigned int)mapped, length)) { linux_memory_unmap((unsigned int)mapped, length); return -12; }
-        int got = fs_read(file->name, page_offset * 4096U, (void *)(uintptr_t)(unsigned int)mapped, length);
+        int got = file->handled ? fs_read_handle(&file->handle, page_offset * 4096U, (void *)(uintptr_t)(unsigned int)mapped, length) : -1;
+        if (got < 0) got = fs_read(file->name, page_offset * 4096U, (void *)(uintptr_t)(unsigned int)mapped, length);
         if (got < 0 && fs_file_size(file->name) > (int)(page_offset * 4096U)) {
             linux_memory_unmap((unsigned int)mapped, length);
             return -EIO;
@@ -892,6 +1368,14 @@ static int map_memory(unsigned int address, unsigned int length, unsigned int pr
         if (prot != 3U) linux_memory_protect((unsigned int)mapped, (length + 4095U) & ~4095U, prot);
     }
     return mapped;
+}
+/* RLIMIT_NOFILE 7, RLIMIT_STACK 3, RLIMIT_NPROC 6; the rest unlimited. */
+static void resource_limit(unsigned int resource, unsigned long long *soft, unsigned long long *hard)
+{
+    *soft = *hard = ~0ULL;
+    if (resource == 7) *soft = *hard = FD_COUNT;
+    else if (resource == 3) *soft = LINUX_STACK_SIZE;
+    else if (resource == 6) *soft = *hard = LINUX_TASK_LIMIT;
 }
 int linux_syscall_dispatch(LinuxSyscallFrame *frame)
 {
@@ -986,9 +1470,22 @@ int linux_syscall_dispatch(LinuxSyscallFrame *frame)
         if (error) return error;
         if (flags) return fs_rmdir(path) ? -39 : 0;
         FsFileInfo info;
-        if (fs_link_info(path, &info)) return -ENOENT;
+        if (fs_link_info(path, &info)) return linux_unix_bound(path, 1) ? 0 : -ENOENT;   /* a socket's name */
         if ((info.mode & 0xf000) == 0x4000) return -EISDIR;
         return fs_rm(path) ? -EACCES : 0;
+    }
+    case 9:
+    case 303: { /* link, linkat(olddirfd, old, newdirfd, new, flags) */
+        char old_path[PATH_SIZE], new_path[PATH_SIZE];
+        int error = frame->eax == 9 ? path_at(old_path, (unsigned int)-100, a, 0) : path_at(old_path, a, b, 0);
+        if (!error) error = frame->eax == 9 ? path_at(new_path, (unsigned int)-100, b, 0) : path_at(new_path, c, frame->esi, 0);
+        if (error) return error;
+        FsFileInfo info;
+        if (fs_link_info(old_path, &info)) return -ENOENT;
+        if ((info.mode & 0xf000) == 0x4000) return -1;   /* EPERM: folders have one name */
+        if (!fs_link_info(new_path, &info)) return -17;  /* EEXIST */
+        error = fs_link(old_path, new_path);
+        return error == -13 ? -EACCES : error ? -EIO : 0;
     }
     case 38:
     case 302:
@@ -1056,11 +1553,10 @@ int linux_syscall_dispatch(LinuxSyscallFrame *frame)
     case LINUX_SYS_lseek: {
         OpenFile *file = get_file(a);
         if (!file) return -LINUX_EBADF;
-        if (file->terminal || file->pipe || file->event || file->socket) return -ESPIPE;
+        if (file->terminal || file->pipe || file->event || file->socket || file->local) return -ESPIPE;
         if (c > 2) return -LINUX_EINVAL;
         if (file->device && file->device < DEVICE_PASSWD) return 0;   /* /dev/null and friends */
-        const char *text;
-        int size = file->directory ? 0 : file->device >= DEVICE_PASSWD ? virtual_text(file, &text) : fs_file_size(file->name);
+        int size = c == 2 ? file_size(file) : 0;
         if (size < 0) return -EIO;
         unsigned int base = c == 2 ? (unsigned int)size : c == 1 ? file->position : 0;
         long long position = (long long)base + (int)b;
@@ -1075,8 +1571,7 @@ int linux_syscall_dispatch(LinuxSyscallFrame *frame)
         if (file->terminal || file->pipe) return -ESPIPE;
         if (!linux_user_range(frame->esi, 8)) return -EFAULT;
         if (frame->edi > 2) return -LINUX_EINVAL;
-        const char *text;
-        int size = file->directory ? 0 : file->device >= DEVICE_PASSWD ? virtual_text(file, &text) : fs_file_size(file->name);
+        int size = frame->edi == 2 ? file_size(file) : 0;
         if (size < 0) return -EIO;
         long long offset = (long long)(int)b * 0x100000000LL + c;
         long long base = frame->edi == 2 ? (unsigned int)size : frame->edi == 1 ? file->position : 0U;
@@ -1162,7 +1657,9 @@ int linux_syscall_dispatch(LinuxSyscallFrame *frame)
         char *slash = 0;
         for (char *q = parent; *q; q++) if (*q == '/') slash = q;
         if (slash) { if (slash == parent) slash[1] = 0; else *slash = 0; if (!fs_is_dir(parent)) return -ENOENT; }
-        return fs_mkdir(path) ? -13 : 0;
+        if (fs_mkdir(path)) return -13;
+        fs_chmod(path, ((frame->eax == 296 ? c : b) & 07777U) & ~task_umask[file_task]);   /* the mode asked (pulse checks 0700) */
+        return 0;
     }
     case 40: { /* rmdir */
         char path[PATH_SIZE]; int error = copy_path(path, a);
@@ -1177,6 +1674,12 @@ int linux_syscall_dispatch(LinuxSyscallFrame *frame)
         if (error) return error;
         if (!c) return -LINUX_EINVAL;
         if (!linux_user_range(b, c)) return -EFAULT;
+        if (!strcmp(path, "/sys/class/graphics/fb0/device/subsystem")) {   /* the X server: not a PCI card */
+            static const char platform[] = "../../../../bus/platform";
+            unsigned int n = sizeof(platform) - 1 < c ? sizeof(platform) - 1 : c;
+            memcpy((void *)(uintptr_t)b, platform, n);
+            return (int)n;
+        }
         int own, kind = proc_path(path, 0, &own);
         if (kind < 0) return kind;
         if (kind) {
@@ -1205,13 +1708,24 @@ int linux_syscall_dispatch(LinuxSyscallFrame *frame)
         return fs_symlink(target, path) ? -EACCES : 0;
     }
     case 76:
-    case 191: /* getrlimit, ugetrlimit: no limits */
+    case 191: { /* getrlimit, ugetrlimit: the real limits (descriptors, stack, threads), others none */
         if (!linux_user_range(b, 8)) return -EFAULT;
-        memset((void *)(uintptr_t)b, 0xff, 8);
+        unsigned long long soft, hard;
+        resource_limit(a, &soft, &hard);
+        unsigned int pair[2] = {soft > 0xffffffffULL ? 0xffffffffU : (unsigned int)soft,
+                                hard > 0xffffffffULL ? 0xffffffffU : (unsigned int)hard};
+        memcpy((void *)(uintptr_t)b, pair, 8);
         return 0;
-    case 340: /* prlimit64 (pid, resource, new, old) */
-        if (frame->esi) { if (!linux_user_range(frame->esi, 16)) return -EFAULT; memset((void *)(uintptr_t)frame->esi, 0xff, 16); }
+    }
+    case 340: { /* prlimit64 (pid, resource, new, old): new ones are accepted, nothing changes */
+        if (frame->esi) {
+            if (!linux_user_range(frame->esi, 16)) return -EFAULT;
+            unsigned long long pair[2];
+            resource_limit(b, &pair[0], &pair[1]);
+            memcpy((void *)(uintptr_t)frame->esi, pair, 16);
+        }
         return 0;
+    }
     case 242: /* sched_getaffinity: one processor */
         if (b < 4 || !linux_user_range(c, b < 128 ? b : 128)) return -LINUX_EINVAL;
         memset((void *)(uintptr_t)c, 0, (int)(b < 128 ? b : 128)); *(unsigned char *)(uintptr_t)c = 1;
@@ -1293,6 +1807,20 @@ int linux_syscall_dispatch(LinuxSyscallFrame *frame)
     case 366: case 367: case 368: case 369: case 370: case 371: case 372: case 373: {
         unsigned int args[6] = {a, b, c, frame->esi, frame->edi, frame->ebp};
         return socket_call(frame->eax, args);
+    }
+    case 254: return (int)a <= 0 ? -LINUX_EINVAL : epoll_create(0);   /* epoll_create(size) */
+    case 329: return epoll_create(a);                                     /* epoll_create1(flags) */
+    case 255: return epoll_control(a, b, c, frame->esi);                  /* epoll_ctl */
+    case 256: case 319: {   /* epoll_wait, epoll_pwait(epfd, events, maximum, timeout ms[, sigmask]) */
+        int timeout = (int)frame->esi;
+        return epoll_wait(a, b, c, timeout <= 0 ? 0 : linux_task_deadline((unsigned int)timeout), timeout == 0, timeout < 0);
+    }
+    case 441: {   /* epoll_pwait2(epfd, events, maximum, timespec64, sigmask, size) */
+        if (!frame->esi) return epoll_wait(a, b, c, 0, 0, 1);
+        if (!linux_user_range(frame->esi, 16)) return -EFAULT;
+        const unsigned int *t = (const unsigned int *)(uintptr_t)frame->esi;
+        unsigned int ms = t[0] * 1000U + t[2] / 1000000U;
+        return epoll_wait(a, b, c, ms ? linux_task_deadline(ms) : 0, ms == 0, 0);
     }
     case LINUX_SYS_poll: {   /* poll(fds, nfds, timeout ms) */
         int timeout = (int)c;
@@ -1395,7 +1923,6 @@ int linux_syscall_dispatch(LinuxSyscallFrame *frame)
     case 213: case 214: case 23: case 46: case 208: case 210: case 203: case 204: case 70: case 71:
         return 0;   /* setuid, setgid families: Barnix keeps the user */
     case 138: case 139: case 215: case 216: return (int)permissions_uid();   /* setfsuid, setfsgid: the old (same) id */
-    case 9: case 303: return -1;   /* link, linkat: EPERM, no hard links */
     case 193:
     case 194: {   /* truncate64(path, low, high), ftruncate64(fd, low, high) */
         char path[PATH_SIZE];
@@ -1474,6 +2001,9 @@ int linux_syscall_dispatch(LinuxSyscallFrame *frame)
             return 0;
         }
         if (file->terminal) return linux_tty_ioctl(b, c);
+        if (file->hardware == HARDWARE_FB) return framebuffer_ioctl(b, c);
+        if (file->hardware == HARDWARE_DSP) return dsp_ioctl(b, c);
+        if (file->hardware) return linux_input_ioctl((unsigned int)file->hardware - HARDWARE_INPUT, b, c);
         if (b == 0x5421) {   /* FIONBIO */
             if (!linux_user_range(c, 4)) return -EFAULT;
             if (*(const int *)(uintptr_t)c) file->flags |= O_NONBLOCK; else file->flags &= ~O_NONBLOCK;

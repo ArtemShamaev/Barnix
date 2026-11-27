@@ -84,7 +84,7 @@ static int import_directory(unsigned int ino, unsigned int depth)
 }
 int fs_import_template(const void *image, unsigned int bytes)
 {
-    if (!image || bytes != 5 * 1024 * 1024) return -1;   /* Setup/build.py FS_SECTORS */
+    if (!image || bytes != 6 * 1024 * 1024) return -1;   /* Setup/build.py FS_SECTORS */
     import_image = image; import_bytes = bytes;
     const unsigned char *sb = import_image + 1024;
     if (get16(sb + 56) != 0xef53 || get32(sb + 24) || get32(sb + 4) > bytes / BLOCK_SIZE ||

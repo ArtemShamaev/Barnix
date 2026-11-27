@@ -43,17 +43,32 @@ OPTIONAL = {'fish': {'python3', 'groff-base', 'man-db', 'procps', 'bsdextrautils
 # What Debian takes for granted (Essential packages) that programs here need:
 # the terminal descriptions (terminfo) of the console.
 EXTRA = {'libc6': ['dash', 'libc-bin', 'netbase'], 'fish': ['ncurses-base'], 'bash': ['ncurses-base'], 'nano': ['ncurses-base'],
-         'htop': ['ncurses-base'], 'less': ['ncurses-base']}
+         'htop': ['ncurses-base'], 'less': ['ncurses-base'],
+         # graphical programs: the X server on /dev/fb0, a full-screen window manager, ALSA into /dev/dsp
+         'libx11-6': ['xserver-xorg-core', 'xserver-xorg-video-fbdev', 'xserver-xorg-input-evdev',
+                      'matchbox-window-manager', 'libasound2-plugins'],
+         'libasound2t64': ['libasound2-plugins']}
+
+
+def brm_text(name):
+    """A C string constant of apps/brm_debian.inc (brm writes the same files)."""
+    source = (pathlib.Path(__file__).resolve().parent.parent / 'apps/brm_debian.inc').read_text()
+    start = source.index(f'static const char {name}[] =')
+    body = source[start:re.compile(r'(?<!\\)"\s*;').search(source, start).end()]   # an unescaped quote, then ;
+    text = ''.join(re.findall(r'"((?:[^"\\]|\\.)*)"', body))
+    return text.replace('\\n', '\n').replace('\\"', '"').encode()
 
 
 # Packing rules (ADDED, OPTIONAL, left-out files): a new value repacks everything.
-FORMAT = 5
+FORMAT = 7
 # Files Barnix adds to a package: settings that fit the system.
 ADDED = {'dash': {'/bin/sh': ('link', '/usr/bin/dash'), '/usr/bin/sh': ('link', 'dash')},
          'fish': {'/etc/fish/conf.d/barnix.fish':
                   b'# Barnix: /usr/bin/git is a Barnix program, not a Linux one;\n'
                   b'# the prompt does not ask it about repositories.\n'
-                  b'function fish_vcs_prompt; end\n'}}
+                  b'function fish_vcs_prompt; end\n'},
+         'xserver-xorg-core': {'/etc/X11/xorg.conf': brm_text('xorg_config'), '/usr/bin/x': ('exec', brm_text('launcher'))},
+         'libasound2-plugins': {'/etc/asound.conf': brm_text('alsa_config')}}
 
 
 CA_BUNDLE = '/etc/ssl/certs/ca-certificates.crt'
@@ -254,7 +269,9 @@ def brm_entries(fields, barnix_commands):
         entries.append((CA_BUNDLE, 0o100644, ca_bundle(e[2] for e in sorted(entries) if e[0].endswith('.crt'))))
     for path, data in ADDED.get(fields['Package'], {}).items():
         entries = [e for e in entries if e[0] != path]   # Barnix's version wins
-        if isinstance(data, tuple):   # ('link', target)
+        if isinstance(data, tuple) and data[0] == 'exec':   # a program (x)
+            entries.append((path, 0o100755, data[1]))
+        elif isinstance(data, tuple):   # ('link', target)
             entries.append((path, 0o120777, data[1].encode()))
         else:
             entries.append((path, 0o100644, data))

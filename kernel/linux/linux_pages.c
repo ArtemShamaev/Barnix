@@ -104,3 +104,10 @@ void linux_pages_usage(unsigned int *total, unsigned int *used)
     *total = *used = 0;
     for (unsigned int i = 0; i < count; i++) { *total += chunks[i].pages << 12; *used += chunks[i].used << 12; }
 }
+/* Whether page is one of the pool's (device memory mapped into a process is not). */
+int linux_page_owned(unsigned int page)
+{
+    for (unsigned int i = 0; i < count; i++)
+        if (page >= chunks[i].base && page - chunks[i].base < chunks[i].pages << 12) return 1;
+    return 0;
+}

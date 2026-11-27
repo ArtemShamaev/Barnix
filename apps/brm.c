@@ -36,7 +36,7 @@
 enum { BASE = 1, ESSENTIAL = 2 };
 
 typedef struct {
-    char name[40], version[40], file[120], sha[65], description[100], description_ru[160], category[16], depends[240];
+    char name[40], version[40], file[120], sha[65], description[100], description_ru[160], category[16], depends[512];
     unsigned int size, installed, flags, files;
 } Package;
 static Package repo[MAX_PACKAGES], local[MAX_PACKAGES];

@@ -46,7 +46,7 @@ def main():
     efi = args.firmware == 'efi'
     if args.transport is None:
         args.transport = 'virtio' if args.gcc else 'ide'
-    iso = HERE.parent / f'barnix-{args.firmware}-setup{"-gcc" if args.gcc else ""}.iso'
+    iso = HERE.parent / f'barnix-setup{"-gcc" if args.gcc else ""}.iso'
     if args.installed and not args.disk and not os.environ.get('SETUP_DISK'):
         target = HERE / ('target-efi.img' if efi else 'target.img')
         if not installed(target, efi):
@@ -64,7 +64,7 @@ def main():
         if not args.installed:
             try:
                 with target.open('xb') as stream:
-                    stream.truncate(5 * 1024**3 + (65 if efi else 1) * 1024**2)
+                    stream.truncate(5 * 1024**3 + 65 * 1024**2)  # ESP + root, both firmwares
             except FileExistsError:
                 pass
         disks = [target]

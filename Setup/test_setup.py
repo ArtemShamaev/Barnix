@@ -35,9 +35,7 @@ class Guest:
             args += ['-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd',
                      '-drive', f'if=pflash,format=raw,file={variables}']
         if setup:
-            iso = ROOT / ('barnix-efi-setup-gcc.iso' if efi and gcc else
-                          'barnix-legacy-setup-gcc.iso' if gcc else
-                          'barnix-efi-setup.iso' if efi else 'barnix-legacy-setup.iso')
+            iso = ROOT / ('barnix-setup-gcc.iso' if gcc else 'barnix-setup.iso')
             args += ['-boot', 'd', '-drive', f'file={iso},format=raw,media=cdrom,if=ide,index=3']
         if transport == 'usb':
             args += ['-device', 'qemu-xhci,id=setupusb']
@@ -120,12 +118,13 @@ class Guest:
                             (('Повторите пароль' if russian else 'Repeat password'),'rootpw')]:
             self.expect(title);self.type(value);self.key('ret')
 
-    def login_root(self):
-        text=self.expect('Login:') if 'First start:' not in self.screen() else self.screen()
+    def login_root(self, russian=False):
+        login,password=('Пользователь:','Пароль:') if russian else ('Login:','Password:')
+        text=self.expect(login) if 'First start:' not in self.screen() else self.screen()
         if 'First start:' in text:
             for value in ('rootpw','rootpw','alice','alicepw','alicepw'):
                 self.type(value);self.key('ret');time.sleep(.4)
-        self.expect('Login:');self.type('root');self.key('ret');self.expect('Password:')
+        self.expect(login);self.type('root');self.key('ret');self.expect(password)
         self.type('rootpw');self.key('ret');self.expect('bssh>')
         self.type('cd /');self.key('ret');time.sleep(.2)
 
@@ -168,7 +167,7 @@ def run_tests():
         before = untouched.read_bytes()
         target = directory / 'disk2.img'
         with target.open('wb') as stream:
-            stream.truncate(16 * 1024 * 1024)
+            stream.truncate(128 * 1024 * 1024)
         guest = Guest(directory, [untouched, target])
         try:
             guest.expect('Welcome to Barnix Setup')
@@ -176,7 +175,7 @@ def run_tests():
             guest.key('up'); guest.expect('Welcome to Barnix Setup')
             guest.key('ret'); guest.expect('Where should Barnix be installed?')
             guest.key('ret'); guest.expect('Too small')
-            assert target.read_bytes() == bytes(16 * 1024 * 1024)
+            assert target.read_bytes() == bytes(128 * 1024 * 1024)
             guest.key('down'); guest.key('ret'); guest.expect('Partitioning mode'); guest.key('ret'); guest.expect('Choose what to install')
             guest.key('down'); guest.key('spc'); guest.key('down'); guest.key('spc'); guest.key('ret')
             guest.expect('Network settings'); guest.key('ret'); guest.expect('Make this system yours')
@@ -185,7 +184,7 @@ def run_tests():
             guest.key('ret'); guest.expect('Review and confirm')
             guest.type('wrong'); guest.key('ret'); guest.expect('Review and confirm')
             assert untouched.read_bytes() == before
-            assert target.read_bytes() == bytes(16 * 1024 * 1024)
+            assert target.read_bytes() == bytes(128 * 1024 * 1024)
             guest.key('esc'); guest.expect('Make this system yours')
             guest.key('ret'); guest.accounts(); guest.expect('Review and confirm')
             guest.type('disk2'); guest.key('ret')
@@ -199,8 +198,10 @@ def run_tests():
         assert untouched.read_bytes() == before, 'Installer modified unselected disk'
         data = target.read_bytes()
         assert data[510:512] == b'\x55\xaa'
-        start, length = struct.unpack_from('<II', data, 454)
-        assert (start, length) == (2048, 15 * 2048)
+        # ESP first, then the root: BIOS GRUB in the MBR, UEFI GRUB in the ESP.
+        assert data[450] == 0xef and struct.unpack_from('<II', data, 454) == (2048, 64 * 2048)
+        start, length = struct.unpack_from('<II', data, 470)
+        assert (start, length) == (65 * 2048, 63 * 2048)
         fs = directory / 'installed.ext2'
         fs.write_bytes(data[start * 512:(start + length) * 512])
         subprocess.run(['e2fsck', '-fn', str(fs)], check=True)
@@ -209,6 +210,7 @@ def run_tests():
         assert 'LANG=en' in debug(fs, 'cat /etc/sys-lang.cfg')
         assert 'Inode:' in debug(fs, 'stat /usr/bin/hello.elf')
         assert 'Inode:' in debug(fs, 'stat /boot/kernel.elf')
+        assert 'Inode:' in debug(fs, 'stat /boot/kernel-efi.elf')
         # Keep the unrelated disk as primary: BIOS boots the installed secondary
         # disk, then the kernel must select its root by UUID rather than ata0.
         guest = Guest(directory, [untouched, target], setup=False)
@@ -246,7 +248,7 @@ def run_tests():
         finally:
             guest.close()
         data = target.read_bytes()
-        fs.write_bytes(data[1024 * 1024:])
+        fs.write_bytes(data[65 * 1024 * 1024:])
         subprocess.run(['e2fsck', '-fn', str(fs)], check=True)
         assert 'PROFILE=minimal' in debug(fs, 'cat /etc/install.cfg')
         assert debug(fs, 'cat /etc/sys-lang.cfg') == 'LANG=ru\n'
@@ -255,7 +257,7 @@ def run_tests():
         assert 'Inode:' in debug(fs, 'stat /usr/bin/mount')
         guest = Guest(directory, [target], setup=False)
         try:
-            guest.login_root(); guest.command('cat /etc/sys-lang.cfg', 'LANG=ru')
+            guest.login_root(russian=True); guest.command('cat /etc/sys-lang.cfg', 'LANG=ru')
         finally:
             guest.close()
         print('Setup wizard, disk isolation, profiles, languages, persistence and CD-free boot passed')

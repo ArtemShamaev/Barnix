@@ -81,6 +81,7 @@ PROGRAMS = {
     'pwd': ('system', 'Show the current folder', 'Показать текущую папку'),
     'rm': ('system', 'Delete files', 'Удалить файлы'),
     'rmdir': ('system', 'Delete an empty folder', 'Удалить пустую папку'),
+    'sleep': ('system', 'Wait some seconds', 'Подождать несколько секунд'),
     'snake': ('games', 'Snake in the text screen', 'Змейка на текстовом экране'),
     'stat': ('system', 'File details', 'Сведения о файле'),
     'su': ('system', 'Become another user', 'Войти другим пользователем'),
@@ -97,7 +98,7 @@ PROGRAMS = {
 }
 ESSENTIAL = {'append', 'brm', 'cat', 'cd', 'chmod', 'clear', 'cp', 'echo', 'false', 'help', 'init', 'ls',
              'mkdir', 'mount', 'mv', 'pwd', 'rm', 'rmdir', 'stat', 'su', 'sudo', 'sync', 'touch', 'true',
-             'uname', 'unmount', 'useradd', 'whoami', 'write'}
+             'sleep', 'uname', 'unmount', 'useradd', 'whoami', 'write'}
 GOUSE = ('desktop', 'Happy Gouse: windows, Gouse Web, IDE, BarnStore, games and manuals',
          'Весёлый Гусь: окна, Гусь.Веб, IDE, BarnStore, игры и справочник')
 EXAMPLES = ('devel', 'Example programs: hello, fileio, asciiart, fortune...',

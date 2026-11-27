@@ -27,8 +27,7 @@ class LauncherTests(unittest.TestCase):
         self.variables = self.root / 'OVMF_TEMPLATE.fd'
         self.code.write_bytes(b'firmware')
         self.variables.write_bytes(b'variables')
-        for mode in ('legacy', 'efi'):
-            (self.root / f'barnix-{mode}-setup.iso').write_bytes(b'installer')
+        (self.root / 'barnix-setup.iso').write_bytes(b'installer')
 
     def launch(self, *arguments, environment=None):
         argv = ['run.py', '--ovmf-code', str(self.code), '--ovmf-vars', str(self.variables), *arguments]
@@ -43,12 +42,13 @@ class LauncherTests(unittest.TestCase):
     def test_default_destination_matches_and_disk_boot_needs_no_iso(self):
         for mode, name in [('efi', 'target-efi.img'), ('legacy', 'target.img')]:
             with self.subTest(mode=mode):
+                (self.root / 'barnix-setup.iso').write_bytes(b'installer')
                 setup = self.launch('--firmware', mode)
                 target = self.here / name
                 self.assertTrue(target.is_file())
                 # Use a small sentinel after testing sparse creation; boot must preserve it.
                 target.write_bytes(b'installed system contents')
-                (self.root / f'barnix-{mode}-setup.iso').unlink()
+                (self.root / 'barnix-setup.iso').unlink(missing_ok=True)
                 boot = self.launch('--firmware', mode, '--installed')
                 drive = f'file={target},format=raw,if=ide,index=0'
                 self.assertIn(drive, setup)

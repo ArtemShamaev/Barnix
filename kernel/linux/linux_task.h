@@ -45,10 +45,12 @@ int linux_signal_mask(unsigned int how, unsigned int set, unsigned int old, unsi
 typedef struct {
     int pid, tgid, ppid, pgid, sid, threads, current;
     char state;   /* R running or ready, S waiting, Z ended */
-    unsigned int start_ms, cpu_ms, files;   /* irq_ticks(), its file table */
+    unsigned int start_ms, cpu_ms, process_cpu_ms, files;   /* irq_ticks(); its time, its process's; its file table */
     const LinuxSpace *space;   /* 0 for a zombie */
     const char *cwd;   /* saved at its last switch (the running one: fs_getcwd) */
     unsigned long long blocked, pending, ignored, caught;
+    int syscall;   /* the one it waits in (/proc/PID/syscall), -1 running */
+    unsigned int arguments[3], user_eip, user_esp;
 } LinuxTaskInfo;
 int linux_task_info(int pid, LinuxTaskInfo *info);
 /* The next process id after after (tgid 0), or the next thread of tgid; 0 at the end. */

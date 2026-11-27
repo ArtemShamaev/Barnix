@@ -143,6 +143,21 @@ static int make_page(const LinuxSpace *space, uint32_t *pte)
     (void)space;
     return 1;
 }
+/* Device memory (/dev/fb0) over pages of the running process that mmap
+ * just made: they show physical frames from physical on, which are never
+ * freed or copied (linux_page_owned). */
+int linux_memory_device(unsigned int address, unsigned int size, unsigned int physical, unsigned int prot)
+{
+    if (!active) return -14;
+    for (unsigned int offset = 0; offset < size; offset += 4096U) {
+        uint32_t *pte = entry(active, address + offset, 0);
+        if (!pte || !*pte) return -14;
+        if ((*pte & (PTE_PRESENT | PTE_HELD)) && linux_page_owned(*pte & ~4095U)) linux_page_free(*pte & ~4095U);
+        *pte = ((physical + offset) & ~4095U) | (prot ? PTE_PRESENT | PTE_USER : PTE_HELD) | (prot & LINUX_PROT_WRITE ? PTE_WRITE : 0);
+        invalidate(active, address + offset);
+    }
+    return 0;
+}
 /* /proc: pages of a space, mapped (any kind) and with a frame. */
 void linux_space_usage(const LinuxSpace *space, unsigned int *mapped, unsigned int *resident)
 {
@@ -186,7 +201,7 @@ int linux_space_region(const LinuxSpace *space, unsigned int *address, unsigned 
 }
 static void release_entry(const LinuxSpace *space, uint32_t *pte, unsigned int address)
 {
-    if (*pte & (PTE_PRESENT | PTE_HELD)) linux_page_free(*pte & ~4095U);
+    if ((*pte & (PTE_PRESENT | PTE_HELD)) && linux_page_owned(*pte & ~4095U)) linux_page_free(*pte & ~4095U);
     *pte = 0;
     invalidate(space, address);
 }
@@ -308,6 +323,7 @@ int linux_space_clone(LinuxSpace *child, const LinuxSpace *parent)
             uint32_t *pte = entry(child, index << 22 | j << 12, 1);
             if (!pte) { error = -12; break; }
             if (table[j] & PTE_LAZY) { *pte = table[j]; continue; }
+            if (!linux_page_owned(table[j] & ~4095U)) { *pte = table[j]; continue; }   /* the screen: shared */
             unsigned int frame = linux_page_alloc(0);
             if (!frame) { error = -12; break; }
             frame_copy(frame, table[j] & ~4095U, 0, 0, 4096);
@@ -326,7 +342,7 @@ void linux_space_destroy(LinuxSpace *space)
         if (!(directory[index] & PTE_USER)) continue;
         uint32_t *table = (uint32_t *)(uintptr_t)(directory[index] & ~4095U);
         for (unsigned int j = 0; j < 1024; j++)
-            if (table[j] & (PTE_PRESENT | PTE_HELD)) linux_page_free(table[j] & ~4095U);
+            if ((table[j] & (PTE_PRESENT | PTE_HELD)) && linux_page_owned(table[j] & ~4095U)) linux_page_free(table[j] & ~4095U);
         linux_page_free((unsigned int)(uintptr_t)table);
     }
     linux_page_free(space->directory);
