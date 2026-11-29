@@ -3,6 +3,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __x86_64__
+/* The GDT and the TSS belong to the 64-bit kernel (boot.S, cpu.c): only the TLS descriptor is ours. */
+extern uint64_t gdt64_tls;
+#define gdt_tls_descriptor gdt64_tls
+#else
 /* Hardware i386 TSS: segment selectors occupy four bytes including padding. */
 typedef struct {
     uint32_t link, esp0, ss0, esp1, ss1, esp2, ss2;
@@ -18,12 +23,13 @@ static LinuxTSS tss __attribute__((aligned(16)));
 static unsigned char syscall_stack[32768] __attribute__((aligned(16)));
 extern uint64_t gdt_tss_descriptor;
 extern uint64_t gdt_tls_descriptor;
+#endif
 
 uint64_t linux_tss_tls_get(void) { return gdt_tls_descriptor; }
 void linux_tss_tls_set(uint64_t descriptor) { gdt_tls_descriptor = descriptor; }
 
 /* The GDT descriptor of a Linux user_desc (set_thread_area, clone's TLS). */
-int linux_tss_descriptor(unsigned int address, uint64_t *descriptor)
+int linux_tss_descriptor(unsigned int address, unsigned long long *descriptor)
 {
     if (!linux_user_range(address, 16)) return -14; /* EFAULT */
     uint64_t saved = gdt_tls_descriptor;
@@ -58,6 +64,7 @@ int linux_tss_set_thread_area(unsigned int address)
     return 0;
 }
 
+#ifndef __x86_64__
 void linux_tss_init(void)
 {
     static int initialized;
@@ -72,3 +79,4 @@ void linux_tss_init(void)
     __asm__ volatile("ltr %%ax" : : "a"((uint16_t)0x28) : "memory");
     initialized = 1;
 }
+#endif

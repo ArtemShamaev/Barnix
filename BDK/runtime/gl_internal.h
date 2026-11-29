@@ -41,6 +41,7 @@ typedef struct { float x, y, z, iw, r, g, b, a, s, t, f, s1, t1; } GlScreenVerte
 enum { PZ, PR, PG, PB, PA, PF, PW, PS, PT, PS1, PT1, PLANES };
 typedef struct {
     double ea[3], eb[3], ec[3];              /* edge functions, exact on a 1/16 pixel grid */
+    double ia[3];                            /* 1 / ea, 0 for a horizontal edge */
     float p[PLANES][3];                      /* value at (x0, y0), d/dx, d/dy */
     float x0, y0;
     short minx, miny, maxx, maxy;
@@ -61,6 +62,7 @@ typedef struct {
     void (*query_add)(unsigned int query, unsigned int samples);
 } GlFrame;
 extern GlFrame gl_frame;
+extern unsigned int gl_raster_generation;   /* bumped whenever the raster state objects are rebuilt */
 
 void gl_raster_triangle(const GlScreenVertex *a, const GlScreenVertex *b, const GlScreenVertex *c, const GlRaster *state);
 void gl_raster_flush(void);

@@ -55,9 +55,10 @@ static void framebuffer_write_combining(unsigned int base, unsigned int bytes)
         if ((base & other) == (start & other) || (start & mask) == (base & mask)) return;
     }
     if (free_slot == count) return;
-    unsigned int cr0, def_lo, def_hi;
+    unsigned long cr0;
+    unsigned int def_lo, def_hi;
     __asm__ volatile("mov %%cr0,%0" : "=r"(cr0));
-    __asm__ volatile("mov %0,%%cr0; wbinvd" :: "r"((cr0 | 0x40000000U) & ~0x20000000U) : "memory");
+    __asm__ volatile("mov %0,%%cr0; wbinvd" :: "r"((cr0 | 0x40000000UL) & ~0x20000000UL) : "memory");
     rdmsr(0x2ff, &def_lo, &def_hi);
     wrmsr(0x2ff, def_lo & ~(1U << 11), def_hi);
     wrmsr(0x200 + 2 * free_slot, base | 1, 0);    /* type 1: write-combining */

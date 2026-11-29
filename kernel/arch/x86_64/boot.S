@@ -32,6 +32,7 @@ _start:
     mov $boot_pdpt, %eax
     or $0x3, %eax
     mov %eax, boot_pml4
+    mov %eax, boot_pml4+2048     /* entry 256: the kernel's direct map of the low 4 GiB at 0xffff800000000000 */
     xor %ecx, %ecx
 1:  mov %ecx, %eax
     shl $12, %eax
@@ -145,6 +146,7 @@ gdt64_descriptor:
 
 .section .bss
 .align 4096
+.global boot_pml4, boot_pdpt, boot_pd
 boot_pml4: .skip 4096
 boot_pdpt: .skip 4096
 boot_pd:   .skip 4096 * 4

@@ -313,12 +313,12 @@ int permissions_linux_accounts(char *passwd, unsigned int passwd_size, char *gro
         if (strcmp(name, "root") && valid_user(name)) {
             char number[12], *q = number + 11; unsigned int v = uid++;
             *q = 0; do { *--q = (char)('0' + v % 10); v /= 10; } while (v);
-            if (strlen(passwd) + 2 * strlen(name) + strlen(shell) + 40 < passwd_size) {
+            if ((unsigned int)(strlen(passwd) + 2 * strlen(name) + strlen(shell) + 40) < passwd_size) {
                 strcat(passwd, name); strcat(passwd, ":x:"); strcat(passwd, q); strcat(passwd, ":"); strcat(passwd, q);
                 strcat(passwd, ":"); strcat(passwd, name); strcat(passwd, ":/home/"); strcat(passwd, name);
                 strcat(passwd, ":"); strcat(passwd, shell); strcat(passwd, "\n");
             }
-            if (strlen(group) + strlen(name) + 20 < group_size) {
+            if ((unsigned int)(strlen(group) + strlen(name) + 20) < group_size) {
                 strcat(group, name); strcat(group, ":x:"); strcat(group, q); strcat(group, ":\n");
             }
         }

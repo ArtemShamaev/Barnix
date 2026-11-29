@@ -28,7 +28,17 @@ SECTIONS
         *(COMMON)
         *(.bss*)
     }
-    kernel_end = .;
     ASSERT(. <= 0x01000000, "Kernel overlaps application arena")
+    /* 16..20 MiB: the arena of Barnix programs; 20..32 MiB: pages of Linux
+     * processes. Reserved in the ELF so GRUB puts modules above 32 MiB. */
+    .app_arena 0x01000000 (NOLOAD) :
+    {
+        . += 0x00400000;
+    }
+    .task_arena 0x01400000 (NOLOAD) :
+    {
+        . += 0x00c00000;
+    }
+    kernel_end = .;
     /DISCARD/ : { *(.eh_frame) *(.note.gnu.property) *(.comment) }
 }

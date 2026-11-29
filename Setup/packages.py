@@ -72,6 +72,10 @@ def app_packages():
         for source in examples:
             files[f'/usr/bin/{source.name}'] = (source, True)
             files[f'/{source.name}'] = (source, True)
+        if name == 'games':
+            # Asset packs of the ported games (tools/pack_*.py); too big for the 6 MiB installer image.
+            for pack in sorted((ROOT / 'build').glob('*.bpk')):
+                files[f'/usr/share/{pack.stem}/{pack.name}'] = (pack, False)
         names = {Path(d).name for d in files if d.startswith('/usr/bin/')}
         chosen = [p for p in known if all(Path(d).name in names for d in p.files if d.startswith('/usr/bin/'))
                   and any(Path(d).name in set(profile['commands']) | {e.name for e in examples} for d in p.files)]

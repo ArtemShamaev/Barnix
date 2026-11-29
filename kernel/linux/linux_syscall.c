@@ -200,6 +200,15 @@ void linux_files_switch(unsigned int table, unsigned int slot) { file_task = tab
 /* The running program's file, for /proc/self/exe (exec and the first launch). */
 void linux_syscall_set_exe(const char *path)
 {
+    char full[PATH_SIZE];
+    if (path[0] != '/' && fs_getcwd(full, sizeof(full)) >= 0) {   /* readlink(/proc/self/exe) must be absolute: glibc takes its origin from it */
+        unsigned int base = strlen(full);
+        if (base && full[base - 1] == '/') base--;
+        if (base + 1 + strlen(path) < sizeof(full)) {
+            full[base] = '/'; strcpy(full + base + 1, path);
+            path = full;
+        }
+    }
     unsigned int n = strlen(path);
     if (n >= PATH_SIZE) n = PATH_SIZE - 1;
     memcpy(task_exe[file_task], path, n); task_exe[file_task][n] = 0;

@@ -386,6 +386,7 @@ static void build_raster(void)
         raster_fill.flags |= RF_OFFSET;
         raster_fill.offset_factor = S.offset_factor; raster_fill.offset_units = S.offset_units;
     }
+    gl_raster_generation++;
 }
 
 static void project(const GlVertex *v, GlScreenVertex *o)
@@ -475,6 +476,12 @@ static void lerp_vertex(GlVertex *o, const GlVertex *a, const GlVertex *b, float
 static void triangle(const GlVertex *a, const GlVertex *b, const GlVertex *c, const float *flat, unsigned int edges)
 {
     if (a->out & b->out & c->out) return;
+    if (!(a->out | b->out | c->out) && S.shade_model != GL_FLAT) {   /* inside the view volume: no clipping, no copies */
+        GlScreenVertex s0, s1, s2;
+        project(a, &s0); project(b, &s1); project(c, &s2);
+        screen_triangle(&s0, &s1, &s2, edges);
+        return;
+    }
     GlVertex buffer[2][MAX_CLIP];
     unsigned int flag[2][MAX_CLIP];
     int n = 3, cur = 0;
@@ -559,6 +566,7 @@ static void light_vertex(const float *eye, float *out)
     if (eye[3] != 0 && eye[3] != 1) { v[0] /= eye[3]; v[1] /= eye[3]; v[2] /= eye[3]; }
     float view[3] = {0, 0, 1};
     if (S.local_viewer) { view[0] = -v[0]; view[1] = -v[1]; view[2] = -v[2]; normalize3(view); }
+    int has_spec = spe[0] != 0 || spe[1] != 0 || spe[2] != 0;     /* the half vector and powf are only worth it for shiny materials */
     float c[3];
     for (int k = 0; k < 3; k++) c[k] = emi[k] + S.model_ambient[k] * amb[k];
     for (int i = 0; i < 8; i++) {
@@ -584,9 +592,8 @@ static void light_vertex(const float *eye, float *out)
         float ndl = n[0] * L[0] + n[1] * L[1] + n[2] * L[2];
         if (ndl > 0) {
             for (int k = 0; k < 3; k++) sum[k] += ndl * l->diffuse[k] * dif[k];
-            float h[3] = {L[0] + view[0], L[1] + view[1], L[2] + view[2]};
-            normalize3(h);
-            float ndh = n[0] * h[0] + n[1] * h[1] + n[2] * h[2];
+            float h[3] = {L[0] + view[0], L[1] + view[1], L[2] + view[2]}, ndh = 0;
+            if (has_spec) { normalize3(h); ndh = n[0] * h[0] + n[1] * h[1] + n[2] * h[2]; }
             if (ndh > 0) {
                 float sp = m->shininess > 0 ? powf(ndh, m->shininess) : 1.0f;
                 for (int k = 0; k < 3; k++) sum[k] += sp * l->specular[k] * spe[k];
@@ -595,6 +602,16 @@ static void light_vertex(const float *eye, float *out)
         for (int k = 0; k < 3; k++) c[k] += att * sum[k];
     }
     copy4(out, c[0], c[1], c[2], dif[3]);
+}
+/* exp(-t) for t >= 0 from a table (fog runs per vertex; the libm expf is far too slow for that). */
+static float exp_table[258];
+static float fog_exp(float t)
+{
+    if (!(t > 0)) return 1;
+    if (t >= 16) return 0;
+    if (!exp_table[0]) for (int i = 0; i < 258; i++) exp_table[i] = expf(-(float)i / 16.0f);
+    float p = t * 16.0f; int i = (int)p; float fr = p - (float)i;
+    return exp_table[i] + (exp_table[i + 1] - exp_table[i]) * fr;
 }
 static void make_vertex(GlVertex *v, float x, float y, float z, float w)
 {
@@ -628,8 +645,8 @@ static void make_vertex(GlVertex *v, float x, float y, float z, float w)
     if (S.enables & E_FOG) {
         float c = eye[2] < 0 ? -eye[2] : eye[2], f;
         if (S.fog_mode == GL_LINEAR) f = S.fog_end != S.fog_start ? (S.fog_end - c) / (S.fog_end - S.fog_start) : 1;
-        else if (S.fog_mode == GL_EXP2) f = expf(-(S.fog_density * c) * (S.fog_density * c));
-        else f = expf(-S.fog_density * c);
+        else if (S.fog_mode == GL_EXP2) f = fog_exp((S.fog_density * c) * (S.fog_density * c));
+        else f = fog_exp(S.fog_density * c);
         v->fog = clampf(f, 0, 1);
     }
     v->out = outcode(v->clip);
@@ -2130,7 +2147,9 @@ int bxgl_context(unsigned int *color, float *depth, int width, int height, void 
 /* Without extended memory: a 320x200 context inside the program arena. */
 #define SMALL_W 320
 #define SMALL_H 200
+#ifndef BXGL_NO_SMALL_ARENA
 static unsigned int small_arena[(SMALL_W * SMALL_H * 8 + (1U << 20)) / 4];
+#endif
 static unsigned int frames, fps_start, fps_value;
 int bxgl_open(int width, int height)
 {
@@ -2147,9 +2166,13 @@ int bxgl_open(int width, int height)
     unsigned char *memory = barnix->version >= 10 ? barnix->memory(&bytes) : 0;
     if (memory && bytes < buffers + (1U << 20)) memory = 0;
     if (!memory) {
+#ifdef BXGL_NO_SMALL_ARENA
+        return -1;   /* the program keeps its arena for its own data */
+#else
         width = SMALL_W; height = SMALL_H;
         buffers = SMALL_W * SMALL_H * 8;
         memory = (unsigned char *)small_arena; bytes = sizeof(small_arena);
+#endif
     }
     unsigned int *color = (unsigned int *)memory;
     float *depth = (float *)(memory + (unsigned int)width * height * 4);

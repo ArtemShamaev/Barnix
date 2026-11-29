@@ -27,7 +27,7 @@ class Guest:
             topology += ['-device', 'ich9-usb-uhci1,masterbus=uhci.0,firstport=0']
         self.mouse_bus=mouse_bus
         self.process = subprocess.Popen([
-            'qemu-system-i386', '-m', '256M', '-boot', 'd', '-cdrom', 'barnix.iso',
+            'qemu-system-i386', '-m', os.environ.get('GUEST_MEMORY', '256M'), *os.environ.get('GUEST_QEMU', '').split(), '-boot', 'd', '-cdrom', 'barnix.iso',
             '-device', {'xhci':'qemu-xhci','ohci':'pci-ohci','ehci':'usb-ehci','ehci-companion':'ich9-usb-ehci1'}.get(os.environ.get('USB_HOST'),'piix3-usb-uhci')+',id=uhci',
             *topology,
             '-device', f'usb-mouse,bus={mouse_bus},port={self.mouse_port},id=usbmouse',
@@ -38,10 +38,16 @@ class Guest:
         time.sleep(2)
         self.monitor('sendkey ret')
         time.sleep(2)
-        if 'First start:' in self.screen():
+        for _ in range(75):   # a slow guest needs longer than a fixed pause
+            text = self.screen()
+            if 'First start:' in text or 'Login:' in text or 'Welcome,' in text:
+                break
+            time.sleep(.2)
+        if 'First start:' in text:
             for value in ('rootpw','rootpw','alice','alicepw','alicepw'):
                 self.type(value);time.sleep(.4)
-        self.expect('Login:',10);self.type('root');self.expect('Password:');self.type('rootpw')
+        if 'Welcome,' not in text:   # the live CD logs in as root by itself
+            self.expect('Login:',10);self.type('root');self.expect('Password:');self.type('rootpw')
         self.expect('bssh>', 10);self.type('cd /')
 
     def monitor(self, text):
@@ -70,7 +76,7 @@ class Guest:
 
     def type(self, text):
         for character in text:
-            key = {' ': 'spc', '.': 'dot', '/': 'slash'}.get(character, character)
+            key = {' ': 'spc', '.': 'dot', '/': 'slash', '=': 'equal'}.get(character, character)
             self.monitor(f'sendkey {key} 10')
             time.sleep(.04)
         self.monitor('sendkey ret 10')
@@ -103,7 +109,9 @@ class Guest:
             self.monitor(f'pmemsave {address:#x} 20 "{path}"');time.sleep(.15)
             return struct.unpack('<iiIIi',path.read_bytes())
         before=read();self.monitor('mouse_move 12 7');time.sleep(.2)
-        after=read();assert after[0:2]==(before[0]+12,before[1]+7),(before,after)
+        after=read()
+        # the visible pointer is accelerated 2x..5x (drivers/input/mouse.c): at least the raw movement, at most five times
+        assert 12<=after[0]-before[0]<=60 and 7<=after[1]-before[1]<=35,(before,after)
 
     def attach(self):
         self.monitor(f'device_add usb-storage,bus=uhci.0,port={self.storage_port},drive=flashdisk,id=flash')
@@ -121,7 +129,8 @@ class Guest:
 
 def check_image(path, start=0):
     filesystem = path.with_suffix('.ext2')
-    filesystem.write_bytes(path.read_bytes()[start:start + 2 * 1024 * 1024])
+    size = pathlib.Path('live-ext2.img').stat().st_size   # the whole filesystem, whatever the live image weighs
+    filesystem.write_bytes(path.read_bytes()[start:start + size])
     subprocess.run(['e2fsck', '-fn', str(filesystem)], check=True)
     result = subprocess.run(['debugfs', '-R', 'cat /note', str(filesystem)],
                             check=True, capture_output=True, text=True)
@@ -146,7 +155,7 @@ def main():
             guest.command('devices', 'usb0 - USB mass storage')
             guest.command('mount usb0 /', 'mounted usb0 on /')
             guest.command('diskinfo', 'Device: USB mass storage (persistent)')
-            guest.command('devices lsblk', 'usb0    usb  2048      ext2')
+            guest.command('devices lsblk', f'usb0    usb  {disk.stat().st_size // 1024:<10}ext2')   # the live image grows with the games
             guest.command('write note usbdata', 'bssh>')
             guest.command('cat note', 'usbdata')
             guest.mouse_check()
@@ -176,18 +185,19 @@ def main():
         check_image(disk)
 
         # Same ext2 filesystem inside a primary Linux MBR partition at LBA 2048.
-        partitioned = bytearray(4 * 1024 * 1024)
+        live = pathlib.Path('live-ext2.img').read_bytes()
+        partitioned = bytearray(2 * 1024 * 1024 + len(live))
         partitioned[446 + 4] = 0x83
-        struct.pack_into('<II', partitioned, 446 + 8, 2048, 4096)
+        struct.pack_into('<II', partitioned, 446 + 8, 2048, len(live) // 512)
         partitioned[510:512] = b'\x55\xaa'
-        partitioned[1024 * 1024:3 * 1024 * 1024] = pathlib.Path('live-ext2.img').read_bytes()
+        partitioned[1024 * 1024:1024 * 1024 + len(live)] = live
         disk.write_bytes(partitioned)
         guest = Guest(directory, disk)
         try:
             guest.attach()
             guest.command('mount usb0 /', 'mounted usb0 on /')
             guest.command('diskinfo', 'Filesystem start LBA: 2048')
-            guest.command('devices lsblk', 'usb0    usb  4096      ext2')
+            guest.command('devices lsblk', f'usb0    usb  {len(partitioned) // 1024:<10}ext2')
             guest.command('write note usbdata', 'bssh>')
             guest.command('./fileio.elf', 'program exited: 0')
             guest.command('unmount', 'filesystem unmounted; device may be removed')

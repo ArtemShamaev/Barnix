@@ -10,7 +10,9 @@ from qemu_shell import run
 
 
 # Program counts change as userland migrates; account for the actual template.
-base_free_inodes = int.from_bytes(pathlib.Path("live-ext2.img").read_bytes()[1040:1044], "little") - 8
+_template = pathlib.Path("live-ext2.img").read_bytes()
+base_free_inodes = int.from_bytes(_template[1040:1044], "little") - 8
+base_inodes = int.from_bytes(_template[1024:1028], "little")   # mke2fs rounds -N up to whole groups: it grows with the image
 
 with tempfile.TemporaryDirectory(prefix='barnix-shell-') as temporary:
     directory = pathlib.Path(temporary)
@@ -33,14 +35,14 @@ with tempfile.TemporaryDirectory(prefix='barnix-shell-') as temporary:
         ('pwd', '/docs'),
         ('cd ..', 'bssh>'),
         ('rmdir docs', 'bssh>'),
-        ('df', f'Free inodes: {base_free_inodes - 2} / 256'),
+        ('df', f'Free inodes: {base_free_inodes - 2} / {base_inodes}'),
         ('diskinfo', f'Device sectors (512 bytes): {disk.stat().st_size // 512}'),
         ('sync', 'filesystem saved'),
         ('unmount', 'filesystem unmounted'),
         ('mount', 'no filesystem mounted'),
         ('mount ram0 /', 'mounted ram0 on /'),
     ])
-    run(disk, directory, [('cat c', 'helloworld'), ('df', f'Free inodes: {base_free_inodes - 2} / 256')])
+    run(disk, directory, [('cat c', 'helloworld'), ('df', f'Free inodes: {base_free_inodes - 2} / {base_inodes}')])
     subprocess.run(['e2fsck', '-fn', str(disk)], check=True)
     result = subprocess.run(['debugfs', '-R', 'cat /c', str(disk)], capture_output=True, text=True, check=True)
     assert result.stdout == 'helloworld'
@@ -56,7 +58,7 @@ with tempfile.TemporaryDirectory(prefix='barnix-shell-') as temporary:
         ('sync', 'filesystem saved'),
     ])
     run(None, directory, [('stat optical', 'operation failed'),
-                          ('df', f'Free inodes: {base_free_inodes} / 256')])
+                          ('df', f'Free inodes: {base_free_inodes} / {base_inodes}')])
     before = disk.read_bytes()
     run(disk, directory, [('diskinfo', 'Device: RAM disk (volatile)'),
                           ('write live temporary', 'bssh>'),

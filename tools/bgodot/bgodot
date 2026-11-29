@@ -1,0 +1,9 @@
+#!/bin/sh
+# bgodot PROJECT OUTDIR [NAME]  : a Godot 4 project -> one Barnix executable in OUTDIR (builds the libgd runtime when needed)
+#   bgodot --check PROJECT      : what the project uses that the runtime must provide
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$here/../.."
+if [ "$1" != "--check" ] && [ ! -f "$root/build/bgodot-rt.elf" ]; then
+    (cd "$root" && make build/bgodot-rt.elf) || exit 1
+fi
+exec python3 "$here/bgodot.py" "$@"

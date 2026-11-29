@@ -37,9 +37,9 @@ def main():
         except FileExistsError:
             raise SystemExit(f'{path} already exists; choose another name')
         try:
-            subprocess.run(['mke2fs', '-q', '-t', 'ext2', '-F', '-b', '1024',
+            subprocess.run(['mke2fs', '-q', '-t', 'ext4', '-F', '-b', '1024',
                             '-I', '128', '-N', str(64 if size <= 8 else ((size + 7) // 8) * 128),
-                            '-O', 'none,filetype,sparse_super', str(path)], check=True)
+                            '-O', 'none,filetype,sparse_super,extent,huge_file,dir_nlink', str(path)], check=True)
         except BaseException:
             path.unlink()
             raise

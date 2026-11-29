@@ -91,3 +91,9 @@ tests/gl/
 /tests/fault_probe.elf
 wifi-debug.log
 /promo/
+/bgd_settings.cfg
+
+# 64-bit build outputs
+/barnix64-*.iso
+/kernel64-main*.elf
+/Setup/kernel64*.elf

@@ -12,5 +12,5 @@ gcc -m32 -O1 -g -Wall -c -I. platform_host.c -o obj/host_platform.o
 gcc -m32 -O1 -g -Wall -c -I. -I$B/include host_gfx.c -o obj/host_gfx.o
 gcc -m32 -O1 -g -fno-omit-frame-pointer -Wall -Wextra -Wno-unused-parameter -Wno-override-init "$@" \
     -DBJVM_HOST -I. -I$B/include -DRT_JAR='"obj/rt.jar"' \
-    vm.c heap.c class.c interp.c thread.c natives.c natives_core.c natives_io.c natives_lwjgl.c natives_gl.c main.c \
-    obj/host_platform.o obj/host_gfx.o obj/host_inflate.o obj/host_gl.o obj/host_gl_raster.o obj/host_glu.o rt.S -lm -o obj/java-host
+    vm.c heap.c class.c interp.c thread.c natives.c natives_core.c natives_io.c natives_lwjgl.c natives_gl.c main.c prof_host.c \
+    obj/host_platform.o obj/host_gfx.o obj/host_inflate.o obj/host_gl.o obj/host_gl_raster.o obj/host_glu.o rt.S -lm -lpthread -o obj/java-host

@@ -521,6 +521,30 @@ static int make_parents(const char *path)
     copy(bz.last_dir, dir, sizeof(bz.last_dir));
     return 0;
 }
+/* A kernel being replaced is kept as kernel.old.elf (/boot/kernel.elf -> /boot/kernel.old.elf, kernel-efi.elf -> kernel-efi.old.elf):
+ * a new one that does not start can be booted from GRUB's menu (Shift) or copied back. */
+static int kernel_backup(const char *path)
+{
+    static const char prefix[] = "/boot/kernel";
+    unsigned int n = len(path);
+    for (unsigned int i = 0; prefix[i]; i++) if (path[i] != prefix[i]) return 0;
+    if (!ends_with(path, ".elf") || ends_with(path, ".old.elf") || !exists(path)) return 0;
+    char old[64];
+    if (n + 4 >= sizeof(old)) return -1;
+    copy(old, path, n - 3);   /* without ".elf" */
+    old[n - 4] = 0;
+    add(old, sizeof(old), ".old.elf");
+    static unsigned char chunk[32768];
+    if (barnix->write(old, "", 0)) return -1;
+    int total = barnix->size(path);
+    for (int done = 0; done < total;) {
+        int take = total - done < (int)sizeof(chunk) ? total - done : (int)sizeof(chunk);
+        if (barnix->read(path, (unsigned int)done, chunk, take) != take) return -1;
+        if (barnix->append(old, (const char *)chunk, take)) return -1;
+        done += take;
+    }
+    return 0;
+}
 static int entry_begin(void)
 {
     const char *path = bz.path;
@@ -533,7 +557,10 @@ static int entry_begin(void)
         return bundle_fail("file conflict, it exists in the system: ", path);
     if (make_parents(path)) return bundle_fail("cannot make the folder for ", path);
     if (link) { barnix->rm(path); bz.target_used = 0; }   /* a link of the old version */
-    else if (barnix->write(path, "", 0)) return bundle_fail("cannot write ", path);
+    else {
+        if (kernel_backup(path)) return bundle_fail("cannot keep the old kernel: ", path);
+        if (barnix->write(path, "", 0)) return bundle_fail("cannot write ", path);
+    }
     unsigned int n = len(path);
     if (bz.list_used + n + 2 >= FILES_LIMIT) return bundle_fail("the package has too many files", 0);
     copy(bz.list + bz.list_used, path, n + 1);

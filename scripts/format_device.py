@@ -99,15 +99,15 @@ def format_device(request, mount_root=Path('/mnt')):
     mountpoint.mkdir(parents=True, exist_ok=True)
     # Recheck immediately before the first destructive operation.
     blocks = inspect()
-    print(f'Formatting {device}: ext2, {blocks // 1024} MiB; mounting at {mountpoint}', flush=True)
+    print(f'Formatting {device}: ext4, {blocks // 1024} MiB; mounting at {mountpoint}', flush=True)
     run(['wipefs', '--all', '--force', '--', str(device)])
     inodes = max(64, ((blocks + 8191) // 8192) * 128)
-    run(['mke2fs', '-E', 'nodiscard', '-t', 'ext2', '-F', '-b', '1024', '-I', '128',
-         '-N', str(inodes), '-O', 'none,filetype,sparse_super', str(device), str(blocks)])
+    run(['mke2fs', '-E', 'nodiscard', '-t', 'ext4', '-F', '-b', '1024', '-I', '128',
+         '-N', str(inodes), '-O', 'none,filetype,sparse_super,extent,huge_file,dir_nlink', str(device), str(blocks)])
     try:
-        run(['mount', '-t', 'ext2', '-o', 'rw,nosuid,nodev', '--', str(device), str(mountpoint)])
+        run(['mount', '-t', 'ext4', '-o', 'rw,nosuid,nodev', '--', str(device), str(mountpoint)])
     except subprocess.CalledProcessError as error:
-        raise ValueError(f'{device} was formatted, but mounting failed; retry: sudo mount -t ext2 {device} {mountpoint}') from error
+        raise ValueError(f'{device} was formatted, but mounting failed; retry: sudo mount -t ext4 {device} {mountpoint}') from error
     os.chown(mountpoint, owner, group)
     os.chmod(mountpoint, 0o755)
     print(f'Mounted: {device} -> {mountpoint}')

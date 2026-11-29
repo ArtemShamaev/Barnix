@@ -52,7 +52,16 @@ int mouse_source(unsigned int source,int connected,int dx,int dy,unsigned int bu
     /* Games need movement past the screen edge: keep unclamped deltas. */
     if(motion_x+dx>-(1<<24)&&motion_x+dx<(1<<24))motion_x+=dx;
     if(motion_y+dy>-(1<<24)&&motion_y+dy<(1<<24))motion_y+=dy;
-    int x=ps2_mouse_state.x+dx,y=ps2_mouse_state.y+dy;
+    /* The visible pointer (not the raw motion games read) is accelerated: 2x for slow movement up to 5x for a quick flick,
+     * because the logical 640x400 plane is stretched over the whole screen and a real mouse felt slow. The key-mouse keeps its own speed. */
+    int pdx=dx,pdy=dy;
+    if(source!=95){
+        static int rest_x,rest_y;
+        int ax=dx<0?-dx:dx,ay=dy<0?-dy:dy;
+        int vx=dx*(16+(ax>24?24:ax))+rest_x,vy=dy*(16+(ay>24?24:ay))+rest_y;
+        pdx=vx/8;rest_x=vx%8;pdy=vy/8;rest_y=vy%8;
+    }
+    int x=ps2_mouse_state.x+pdx,y=ps2_mouse_state.y+pdy;
     if(x<0)x=0;
     if(x>639)x=639;
     if(y<0)y=0;

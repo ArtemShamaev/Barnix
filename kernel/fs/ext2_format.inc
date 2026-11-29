@@ -16,7 +16,8 @@ int fs_format_selected(void)
     groups = (blocks - 2) / blocks_per_group + 1;
     descriptor_blocks = (groups * 32 + BLOCK_SIZE - 1) / BLOCK_SIZE;
     memset(SB, 0, BLOCK_SIZE); memset(GD, 0, sizeof(descriptors));
-    put32(SB + 100, 1); /* sparse_super */
+    /* ext4 features: sparse_super, huge_file, dir_nlink. Files keep block maps. */
+    put32(SB + 100, 1 | 8 | 0x20);
     while (groups > 1 && group_size(groups - 1) < table_blocks + 3 + descriptor_blocks) {
         blocks = group_start(groups - 1); groups--;
         descriptor_blocks = (groups * 32 + BLOCK_SIZE - 1) / BLOCK_SIZE;
@@ -27,7 +28,7 @@ int fs_format_selected(void)
     put32(SB + 32, blocks_per_group); put32(SB + 36, blocks_per_group);
     put32(SB + 40, inodes_per_group); put16(SB + 54, 0xffff);
     put16(SB + 56, 0xef53); put16(SB + 58, 2); put16(SB + 60, 1);
-    put32(SB + 76, 1); put32(SB + 84, first_inode); put16(SB + 88, inode_size); put32(SB + 96, 2);
+    put32(SB + 76, 1); put32(SB + 84, first_inode); put16(SB + 88, inode_size); put32(SB + 96, 2 | 0x40);   /* filetype, extents */
     unsigned int total_free = 0;
     for (unsigned int g = 0; g < groups; g++) {
         unsigned char *d = group_desc(g);

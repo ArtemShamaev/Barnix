@@ -35,9 +35,15 @@ static volatile int updating;
 
 static unsigned int irq_save(void)
 {
+#ifdef __x86_64__
+    unsigned long flags;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    return (unsigned int)flags;
+#else
     unsigned int flags;
     __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
     return flags;
+#endif
 }
 static void irq_restore(unsigned int flags)
 {
@@ -404,9 +410,11 @@ static unsigned int hardware_position(void)
 static int has_tsc(void)
 {
     unsigned int a, b;
+#ifndef __x86_64__
     __asm__ volatile("pushfl; pushfl; popl %0; movl %0,%1; xorl $0x200000,%0; pushl %0; popfl; pushfl; popl %0; popfl"
                      : "=&r"(a), "=&r"(b));
     if (!((a ^ b) & 0x200000)) return 0;
+#endif
     unsigned int c, d;
     __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
     return (d & 16) != 0;

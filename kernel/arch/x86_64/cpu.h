@@ -23,6 +23,12 @@ void cpu_init(void);
 void cpu_set_gate(unsigned int vector, void (*handler)(void), unsigned int dpl);
 /* Kernel stack used when a ring-3 program enters the kernel. */
 void cpu_set_kernel_stack(uint64_t top);
+/* Called first for every exception: returns 1 when it handled it (the frame may have been changed)
+ * and execution resumes, 0 for the panic report. */
+extern int (*cpu_fault_hook)(CpuFrame *frame);
+int cpu_exception(CpuFrame *frame);
+/* "#DE divide error" and the like, for reports. */
+const char *cpu_exception_name(uint64_t vector);
 /* Console output for reports: set by the kernel (VGA, framebuffer). */
 extern void (*cpu_report_output)(const char *text);
 #endif

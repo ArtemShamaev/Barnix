@@ -47,6 +47,43 @@ make run-cd   # CD/DVD-only VM, no hard disk
 make run      # ISO plus a persistent ATA ext2 disk
 ```
 
+## Filesystems: ext4 and FAT32
+
+`format DRIVE`, Barnix Setup and `make img` now create **ext4** volumes
+(1 KiB blocks, up to 5 GiB). The driver also mounts ext4 made by Linux:
+
+- Understood features: `filetype`, `sparse_super`, `large_file`, `huge_file`,
+  `dir_nlink`, `extra_isize`, `extents`, `flex_bg`, `dir_index`, `resize_inode`,
+  `ext_attr`, `orphan_file` and a clean `has_journal`. Refused: `metadata_csum`,
+  `uninit_bg`/`gdt_csum`, `64bit`, `meta_bg`, `bigalloc`, inline data, an unclean
+  journal (`needs_recovery`) and block sizes other than 1 KiB. When making a disk for
+  Barnix on Linux use
+
+  ```sh
+  mke2fs -t ext4 -b 1024 -O ^metadata_csum,^64bit,^uninit_bg /dev/DISK
+  ```
+- Files stored with **extents** are read directly (a tree of any depth, holes and
+  unwritten extents read as zeros). Barnix writes new files with classic block maps,
+  which every ext4 accepts; an extent file is converted to a block map the first time
+  it must grow, shrink or get a new block, and freed without conversion when removed
+  or replaced. Overwriting data that is already allocated changes no mapping.
+  An edited indexed (htree) folder drops its index flag; `e2fsck -fD` rebuilds it.
+- There is no journal replay or journalling: an unclean volume is refused until
+  `e2fsck` has run on Linux, exactly as with ext2.
+
+**FAT32** (flash drives, raw or in an MBR partition of type 0x0B/0x0C or a GPT
+"basic data" partition) mounts like any other volume, for example
+`mount usb0 /flash`. Reading and writing, long file names (UTF-8 in Barnix, UCS-2 on
+disk), folders, rename and move work. Limits: 512-byte sectors, no
+permissions (all files belong to root, mode 755; read-only files lose the write bits),
+no links, `chmod` is accepted and ignored, new names up to 255 bytes, files up to 1 GiB. `devices lsblk` shows `fat32`.
+FAT12/16, exFAT and NTFS are not supported. Tests: `make test-fat` (checked with
+`fsck.fat`), `make test-ext4` (checked with `e2fsck`) and `python3 tests/fat_usb_test.py`
+(real guest in QEMU).
+
+The older description of the ext2 profile follows; the 268 KiB limits in it no longer
+apply (files up to 1 GiB, double and triple indirect blocks, symlinks, hard links).
+
 ## Filesystem: ext2
 
 Barnix now reads and writes real ext2 superblocks, group descriptors, allocation
@@ -339,7 +376,8 @@ has 48 entries (`usb0`..`usb47`).
 `devices` lists raw USB disks even when their filesystem cannot be mounted.
 It also prints USB controller initialization counts and connected legacy ports
 without a supported storage/mouse interface. Mounting requires the supported
-ext2 profile, raw or in a supported partition. FAT/exFAT/NTFS, UAS-only storage,
+ext2/ext4 or FAT32 profile, raw or in a supported partition (MBR types 0x83, 0x0B, 0x0C;
+GPT Linux or Microsoft basic data). exFAT/NTFS, UAS-only storage,
 USB keyboards and hubs on legacy controllers are not implemented. A working
 USB port does not imply support for every USB device class.
 
@@ -356,7 +394,8 @@ qemu-system-i386 -cdrom barnix.iso -device piix3-usb-uhci,id=uhci \
   -device usb-storage,bus=uhci.0,drive=flashfile,id=flash
 ```
 
-Then use `devices` and `mount usb0 /`. The mount operation validates ext2 before
+Then use `devices` and `mount usb0 /` (or `mount usb0 /flash` for a FAT32 stick next
+to the system disk). The mount operation validates the filesystem before
 switching the active root; it never formats an unknown device. `unmount`
 flushes the filesystem first, then clears the active device. If the USB device
 is removed while mounted, the next filesystem operation detects the removal,
@@ -760,11 +799,127 @@ remain loadable. Happy Gouse (`gouse`) is the windowed environment built on it;
 version 1.1 adds desktop shortcuts (`~/Desktop/*.desktop`) and Gouse Web, a
 browser for HTML5 and CSS3 with QuickJS JavaScript support (see [docs/NEW_APPS.md](NEW_APPS.md)).
 
+Happy Gouse has two more programs. **Drivers** reads the PCI bus and lists every device with its
+state (driver loaded, needs firmware, firmware installed, no driver); for a Wi-Fi card that needs firmware it opens BarnStore on
+the package (`firmware-iwlwifi`, `firmware-rtw88`, built by `scripts/system_packages.py` from the computer's linux-firmware and
+published by BarnixRepo). **Claude Code** is a launcher that opens claude.ai in Gouse Web; "Continue with Google" is chosen on
+the site's own sign-in page.
+
 `gldemo` shows Barnix OpenGL, the BDK software OpenGL 1.1 (`<GL/gl.h>`,
 `<GL/glu.h>` through `<barnix_opengl.h>`): a textured cube, a torus from a
 display list and a sphere under two moving lights with fog. It rasterizes on
 every core. Drag the mouse to orbit, wheel to zoom; W wireframe, L lights,
 F fog, T textures, Space pause, Esc quits. See BDK/README.md for the API.
+
+`skyforge` is a flight simulator, a port of the browser game Skyforge: the same
+30x30 km volcanic archipelago (seed 1337: main island, volcano, atolls, three
+airports), thirteen aircraft with their own flight models, generated from the Godot version
+(`scripts/skyforge_specs.py`): Strizh trainer, Chaika floatplane, Molniya aerobatic,
+Albatros glider with winch launch, Sokol jet with afterburner, Aist airliner, Shmel
+helicopter with rotor inflow, vortex ring and autorotation, and the new Pchela biplane,
+Kulik flying boat, Berkut jet trainer, Lastochka business jet, Shershen transport
+helicopter and Burevestnik four-engine freighter, weather (clear, cloudy, overcast, rain, storm, fog), seasons
+(summer, autumn, winter), time of day, wind, turbulence, thermals under cumulus
+clouds and slope lift. Modes: free flight (trips of 2.5 km or more between airfields pay credits), a 16-ring
+course with a saved record, cargo drop (K), photo safari, crosswind landing, forest fire
+(scoop water with the floatplanes or a helicopter bucket, K to drop), rescue (hover to winch
+people up, land them on the helipad) and a soaring triangle. The hangar economy works like
+the Godot version: you start with the Strizh, the Albatros and 2500 credits, missions and
+trips pay, a crash costs repairs, and the other aircraft are bought in the menu (Enter).
+The profile is saved in `~/.skyforge.cfg`. Start it from the shell (`skyforge`, or `skyforge low|mid|high`)
+or from the Gouse menu; the world takes a couple of seconds to build. W/S pitch,
+A/D roll, Q/E rudder, Shift/X throttle, F flaps, G gear, B brakes, Tab afterburner,
+K release the winch, C camera, M chart, P pause, H help, Esc menu. The instrument
+layout follows the Godot version: speed and altitude tapes, a heading strip, a
+bottom-left panel with an attitude indicator, a throttle (collective) lever you can
+drag with the mouse, a trim slider and engine rows, click buttons (flaps, gear, brake,
+camera, chart, help, afterburner, release), warnings, a radar, round cockpit dials in
+the cockpit view and a chart where a click sets a waypoint. The server,
+multiplayer, radio, replay, traffic, the carrier, the Volgograd map and the contracts are
+not part of this port. `make test-skyforge` flies every aircraft on the host and
+`python3 tests/skyforge_test.py` runs it in QEMU.
+
+`barnocraft3` is Barnocraft 3D, a port of the NASM/Vulkan game Barnocraft-asm to the BDK OpenGL: a 256x256x32 world
+(caves, ores, trees, lakes, snow caps, flowers), the original texture atlas, mining with hardness and tools that wear
+out, placing, a 36-slot inventory with 2x2 and 3x3 crafting and the original recipes, a furnace with fuel and smelting,
+torches, beds (set the spawn, sleep through the night), dyes and wool, pigs, sheep and zombies, hearts, day and night,
+saving to `~/.barnocraft3.sav`. Near chunks are detailed and far ones are a coarse surface, so it runs above 60 fps in
+QEMU with four cores. WASD, Space, mouse, LMB mine or hit, RMB place or use, 1-9 or the wheel, E inventory, Esc pause,
+F3 frame rate. Not ported yet: the console, six world slots, creative mode, music, skins and third-person view.
+`make test-barnocraft3` runs it on the host and `python3 tests/barnocraft3_test.py` in QEMU.
+
+`bscities` is BS: Cities, a port of the Godot city builder to the BDK OpenGL: a 120x120 map with hills, a river and trees; streets, avenues,
+highways and bridges; seven zone types painted within 3 tiles of a road; buildings on lots of 1x1 to 3x3 tiles that grow to level 3;
+power and water carried along the road network from plants and pumps; fire, police, health, garbage, education and park coverage;
+land value, pollution, noise, traffic and happiness; taxes, loans, laws and milestones that unlock buildings (the numbers come from
+Defs.gd); fire trucks that drive to burning buildings; meteors, earthquakes and tornadoes; terraforming; day and night; a minimap; saving to
+`/bscities.sav`. Not ported: the space programme, railways, public transport lines, districts, seasons and the region window.
+`make test-bscities` runs it on the host and `python3 tests/bscities_test.py` in QEMU.
+
+`generals` is Generals, a port of the Godot real-time strategy game (in the spirit of Command & Conquer: Generals) to the BDK OpenGL:
+USA, China and GLA against one to three AI opponents on a 320 m map with hills, trees, supply piles and oil derricks. The unit, building,
+weapon and general-power tables are generated from the original `defs.gd` (`tools/gen_generals_defs.py` writes `apps/gen_defs.inc`), so
+costs, hit points, damage, ranges and the armor multipliers are the original numbers. Rules ported: dozers build with scaffolding, production
+queues (up to 9) slowed by low power, harvesters (Chinook, supply truck, GLA worker) and supply docks, power, veterancy and general ranks,
+the seven general powers, three superweapons with charge timers visible to everyone, jets that land on airfield pads to reload, tanks that crush
+infantry, capture of oil derricks, fog of war, minimap, A* paths, and the skirmish AI (build order, harvesters, production weights, waves after the
+truce, defence, powers, superweapons, three levels). Not ported: the Kenney 3D models (units and buildings are drawn from boxes), the warrior
+(third-person pilot) mode, the advisor, ability icons rendered from models, music, multiple teams and colours in the menu, and saving.
+`make test-generals` plays an AI-versus-AI match on the host and `python3 tests/generals_test.py` runs it in QEMU.
+
+`spacegun` is "Silence of Cassiopeia" (Тишина Кассиопеи), chapters I and II of the Godot space horror shooter, on the BDK OpenGL. Chapter I: a rescue
+boat flies from 2350 m out through an asteroid field, debris and floating bodies towards the station with a newtonian arcade model (mouse as a
+virtual stick, thrust, afterburner, roll, twin lasers), 18+10 glowing parasites that wake up and dive at the ship, the radio script of the original
+(Ceres, Ryabov, the ghost message), hull damage and restart, the dock lights, and an automatic docking. Chapter II: the original plan of the station
+(32 x 24 cells of 4 m, 7 rooms, 8 corridors, 9 sliding doors) in first person with a vertex-lit flashlight cone and a battery, a plasma pistol (36
+damage), five reborn crew members (brute, leaper, spitter) that wake when you enter their room, back off in the beam and hunt by sound and sight,
+the main terminal, three power cells, six notes and the captain's log, doctor Lanskaya, batteries, ammo and medkits, the reactor with four more
+monsters after the surge, and the hatch to the shuttle. The voiced lines are shown as subtitles. Difficulty (story, normal, nightmare) uses the
+original multipliers. Not ported: chapters III-VI, the 3D models and textures (everything is made of boxes), voices and music, the journal and
+achievements, saving progress.
+`make test-spacegun` runs both chapters on the host and `python3 tests/spacegun_test.py` runs chapter I in QEMU.
+
+**Asset packs (models, textures, animations, sounds).** `generals` and `spacegun` read a `.bpk` pack from `/usr/share/NAME/NAME.bpk`; without it they
+fall back to boxes and synthesized sounds. `make assets-spacegun` and `make assets-generals` build `build/NAME.bpk` from the Godot projects
+(`~/SpaceGun`, `~/Generals`; needs ffmpeg and python3 with numpy and Pillow) with `tools/bpaklib.py`: glTF models are simplified (vertex clustering),
+their textures are cut to 128-256 px in RGB565, skeletal and node animation is baked into 3x4 bone matrices at 15 frames per second, and sounds
+become 22 kHz mono mu-law. `apps/bpak.inc` is the reader (pool allocator, textures, CPU-skinned meshes drawn with GL_TRIANGLES, sound loading).
+SpaceGun gets the ship, the animated monster, doctor and engineer, wall and rock textures, all effects and the 40 voiced lines of chapters I and II
+(subtitles follow the length of the voice). Generals gets the Kenney infantry with idle/walk/sprint, the dozer and trucks, 20 buildings composed from kit
+pieces exactly as in `models.gd` (`apps/gen_models.inc`, generated), trees, rocks, supply crates and the Kenney sounds and voice lines. The games now ask
+Barnix for 160 MB of memory and keep 48 MB of it as the asset pool (24 MB when less is granted, none below 80 MB, and then the packs are off). The live
+image grows with the packs (`make_live_image.py`); `install_apps.py` and `system_packages.py` ship them with the games.
+
+`breachline` is a 3D tactical shooter, a port of the Godot game Breachline to
+the BDK OpenGL. Start it from the shell (`breachline`, or `breachline low|mid|high`
+to pick the render size) or from the Gouse menu. It has the twelve Breachline
+maps, bots on both teams and four modes: **Bomb Defusal** (buy phase, plant on
+A or B, defuse, economy and rounds to 5), **Elimination** (90-second rounds
+without a bomb), **Team Deathmatch** (respawns, first to 40) and **Arms Race**
+(every kill gives the next weapon, win with a knife kill). The menu picks the
+mode, map, side and bot skill over a flying camera. Weapons keep Breachline's
+numbers: 3 pistols, 2 SMGs, shotgun, HMG, rocket launcher, rifles, a DMR and
+a sniper with a scope, grenades (HE, smoke, flash, incendiary), armor and a
+defuse kit. Controls: WASD, mouse, left button fire, right button scope,
+R reload, 1-4 weapons, B or the mouse for the buy menu, E hold to plant or
+defuse the bomb, Space jump, C or Ctrl crouch, Shift walk, Tab scores, F3 the
+frame rate, Esc pause. `breachline auto frames=N` lets the bots play for you
+and prints the frame rate at the end; `make test-breachline` runs every mode
+on the host and `python3 tests/breachline_test.py` runs it in QEMU. The map
+data in `apps/breachline_maps.h` is generated from Breachline's `maps.js` with
+`node scripts/breachline_maps.js maps.js apps/breachline_maps.h`, and the
+textures in `apps/breachline_textures.h` from its `game/assets` with
+`python3 scripts/breachline_textures.py game/assets apps/breachline_textures.h`.
+Soldiers and weapons are the real Breachline models: `blender -b -P scripts/breachline_models.py -- game/assets apps/breachline_models.bin`
+decimates the `.glb` files (three levels of detail for soldiers), bakes the textures into vertex colors and samples
+the original animations (aim, run, fire, crouch). Two big procedural maps, Metropolis (104x104 cells) and Cargo Port
+(124x90), join the twelve original ones and take 7 bots per side. Bullet hits throw sparks and dust, weapons eject brass
+and soldiers have soft shadows. Big solid blocks have rooftops (3.6 m) with a ramp of three cells that climbs 1.2 m per cell; walls are 4.2 m so the step from a roof does not climb them. The environment has baked sun light and
+shadows per theme, ambient occlusion, wall gradients, cornices and windows, modelled crates, barrels, barriers, street
+lamps and bushes, a sky with a sun and clouds, a distant skyline and ground beyond the walls (`apps/breachline_world.inc`). `breachline ultra` renders at the full display size.
+The menu (and S on the pause screen) has Settings: mouse sensitivity, field of
+view, view distance, textures, volume and the FPS counter; they are saved in
+`~/.breachline.cfg`.
 
 `glrunner` is an OpenGL endless runner included in the Live image and every
 installer profile. Start it from the shell with `glrunner`, or select
@@ -804,3 +959,35 @@ checking; `get` downloads over HTTPS, `git clone` fetches repositories and
 
 Build with `make`; check desktop operations and native/Linux program return
 with `make test-execute`. The source is `apps/execute.c`.
+
+`timecheck` compares the clock the games use (the processor time stamp counter) with the CMOS clock over five seconds and says whether games run at the right speed.
+
+## bwine: Barnix programs on a Linux PC
+
+`make bwine` builds `tools/bwine/bwine`, which runs a Barnix executable (ELF32 at 0x01000000, the files in `apps/bin`) as an ordinary Linux
+process: `tools/bwine/bwine apps/bin/barnocraft3`. It loads the ELF into the same arena, provides the Barnix API table (X11 window for
+`present`/keys/mouse, ALSA mixer for sound, a directory for the disk) and emulates the `mov crN` instructions the BDK start code uses.
+Options: `-r ROOT` (or `BWINE_ROOT`, default `~/.local/share/bwine/root`) is what absolute Barnix paths mean, `-s N` forces the window scale,
+`BWINE_DISPLAY=WxH` is the size reported to the program. A click captures the mouse; Ctrl+Alt releases it; Ctrl+Alt+F toggles full screen (the picture is enlarged by the biggest whole factor and centred). Needs a 32-bit userland
+(lib32 X11 and ALSA) and an x86 Linux; Mac would need an x86 emulator and is not done. Not implemented: network, `run`/`launch`, clipboard.
+
+**Mouse speed.** The visible pointer is accelerated (drivers/input/mouse.c): 2x for slow movements up to 5x for a quick flick, because the logical
+640x400 plane is stretched over the whole screen and a real mouse felt slow. The raw motion games read (`motion`) and the key-mouse are unchanged.
+
+## BS Racing (bsracing)
+
+`bsracing` is an arcade driving game in C on the BDK OpenGL (data: `/usr/share/bsracing/bsracing.bpk`, built by `tools/pack_bsracing.py`, `make assets-bsracing`;
+models are CC0 by Kenney: Car Kit, Starter Kit Racing, Starter Kit City Builder). Start it from the shell (`bsracing`, or `bsracing low|mid|high|ultra`).
+
+- **Career: city courier.** A city of 12x12 blocks (Kenney buildings, parks, sidewalks, intersections), an expressway loop around it (22 m wide, lane marks, walls, at-grade crossings with the streets),
+  suburbs beyond it (low houses with yards and trees), and a 7.8 km ring highway with four spur roads; traffic on the streets. Delivery orders appear every 12-26 s (up to three offers, keys 1-3); pick the parcel up at the green beam, bring it to the orange beam in time.
+  Pay = (30 + 0.12 per metre of the route) x kind (pizza 1.0, parcel 1.1, medicine 1.5, furniture 1.3), up to +50 % for time left, reduced by the damage of the car (fragile cargo is hit harder).
+  A late order costs $25. At the depot (the garage building near the centre, press G when stopped) you repair the car, buy engine/tyre/armor upgrades (3 levels) and four more cars.
+  Money, cars and upgrades are saved in `~/.bsracing`.
+- **Circuit race and time trial** on three tracks with five computer drivers, laps and results.
+- **Damage model:** body panels dent, wheels and the spoiler come off, engine, radiator, gearbox, tyres and suspension wear, the engine overheats, smoke and fire, sparks, debris, skid marks.
+- Keys: W/Up gas, S/Down brake, A D/arrows steer, Space handbrake, C camera, R reset the car onto the road, P or Esc pause, X cancel the order, G depot, F3 fps.
+
+**bgodot memory.** libgd reads the data pack entry by entry instead of holding it (a Vexillum export used to need 100 MB just for the menu), packs allocator blocks in quarter-power steps,
+turns `AudioStreamWAV.data` into compact PCM at once and frees pixel copies of textures once they are in GL. Vexillum's menu now needs about 36 MB of script memory;
+`BWINE_MEMORY_MB=96 bwine ...` tests a small machine. When libgd stops it prints the reason and the granted memory and waits for a key.

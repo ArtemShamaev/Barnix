@@ -19,6 +19,7 @@ format of Setup's packages). brm unpacks them while they download.
 import hashlib
 import io
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -52,6 +53,15 @@ PROGRAMS = {
     'cd': ('system', 'Change the folder', 'Сменить папку'),
     'chmod': ('system', 'Give users rights to files', 'Выдать пользователям права на файлы'),
     'clear': ('system', 'Clear the screen', 'Очистить экран'),
+    'breachline': ('games', 'Breachline: a tactical 5v5 3D shooter', 'Breachline: тактический 3D-шутер 5 на 5'),
+    'skyforge': ('games', 'Skyforge: a flight simulator over an archipelago', 'Skyforge: авиасимулятор над архипелагом'),
+    'barnocraft3': ('games', 'Barnocraft 3D: a voxel sandbox with crafting, mobs and day and night', 'Barnocraft 3D: воксельная песочница с крафтом, мобами и сменой дня и ночи'),
+    'bscities': ('games', 'BS: Cities, a city builder with terrain, roads, zones, services and an economy', 'BS: Cities, градостроительный симулятор: рельеф, дороги, зоны, службы и экономика'),
+    'generals': ('games', 'Generals, a real-time strategy game: three armies, bases, harvesting, power, tanks and aircraft, general powers and superweapons', 'Generals, стратегия в реальном времени: три армии, базы, добыча, энергия, танки и авиация, способности генерала и супероружие'),
+    'spacegun': ('games', 'Silence of Cassiopeia, a space horror shooter: chapter I flight through an asteroid field, chapter II the dark station', 'Тишина Кассиопеи, космический хоррор-шутер: глава I - полёт через поле астероидов, глава II - тёмная станция'),
+    'bsracing': ('games', 'BS Racing: arcade circuit racing with a computer field, garage and three tracks', 'BS Racing: аркадные кольцевые гонки с соперниками, гаражом и тремя трассами'),
+    'vexillum': ('games', 'Vexillum: Sands of Egypt, a campaign map and real-time regiment battles', 'Vexillum: Пески Египта, кампания на карте и бои полками в реальном времени'),
+    'timecheck': ('system', 'Check that the clock runs at the right speed', 'Проверить, что часы идут с правильной скоростью'),
     'cp': ('system', 'Copy files', 'Копировать файлы'),
     'devices': ('system', 'Disks, mice, keyboards and network cards', 'Диски, мыши, клавиатуры и сетевые карты'),
     'df': ('system', 'Free space on the disks', 'Свободное место на дисках'),
@@ -99,6 +109,8 @@ PROGRAMS = {
 ESSENTIAL = {'append', 'brm', 'cat', 'cd', 'chmod', 'clear', 'cp', 'echo', 'false', 'help', 'init', 'ls',
              'mkdir', 'mount', 'mv', 'pwd', 'rm', 'rmdir', 'stat', 'su', 'sudo', 'sync', 'touch', 'true',
              'sleep', 'uname', 'unmount', 'useradd', 'whoami', 'write'}
+KERNEL = ('system', 'The Barnix kernel (/boot/kernel.elf and kernel-efi.elf; the old one is kept as kernel.old.elf)',
+          'Ядро Barnix (/boot/kernel.elf и kernel-efi.elf; прежнее сохраняется как kernel.old.elf)')
 GOUSE = ('desktop', 'Happy Gouse: windows, Gouse Web, IDE, BarnStore, games and manuals',
          'Весёлый Гусь: окна, Гусь.Веб, IDE, BarnStore, игры и справочник')
 EXAMPLES = ('devel', 'Example programs: hello, fileio, asciiart, fortune...',
@@ -161,6 +173,28 @@ class Package:
         return '|'.join([self.name, self.version, self.description, self.description_ru, self.category, self.flags])
 
 
+FIRMWARE_PACKAGES = {
+    'firmware-iwlwifi': (('drivers', 'Firmware for Intel Wi-Fi (AX201 and relatives)', 'Прошивка Intel Wi-Fi (AX201 и родственные)'), ('iwlwifi-so-a0-hr-b0-89.ucode',)),
+    'firmware-rtw88': (('drivers', 'Firmware for the Realtek RTL8821CE Wi-Fi card', 'Прошивка Wi-Fi Realtek RTL8821CE'), ('rtw8821c_fw.bin',)),
+}
+_firmware_scratch = []
+
+
+def firmware_packages():
+    """Wi-Fi firmware from this computer's linux-firmware, with its licence, as installable packages."""
+    import install_firmware
+    scratch = tempfile.mkdtemp(prefix='barnix-fw-')
+    _firmware_scratch.append(scratch)
+    found = dict(install_firmware.sources(scratch))
+    packages = []
+    for name, (meta, wanted) in FIRMWARE_PACKAGES.items():
+        files = {d: (pathlib.Path(src), False) for d, src in found.items() if any(d.endswith('/' + w) for w in wanted) or
+                 (d.startswith('/lib/firmware/LICENCE') and ('rtw88' in name) == d.endswith('rtw88'))}
+        if any(d.endswith(w) for d in files for w in wanted):
+            packages.append(Package(name, meta, files, flags=''))
+    return packages
+
+
 def system_packages(gcc_files=None):
     """The packages of this source tree (apps/bin must be built)."""
     packages = []
@@ -174,12 +208,26 @@ def system_packages(gcc_files=None):
             packages.append(Package('gouse', GOUSE, files))
             continue
         flags = 'base,essential' if name in ESSENTIAL else 'base'
-        packages.append(Package(name, PROGRAMS[name], {f'/usr/bin/{name}': (program, True)}, flags))
+        files = {f'/usr/bin/{name}': (program, True)}
+        pack = ROOT / 'build' / f'{name}.bpk'      # tools/pack_*.py: models, textures and sounds of a ported game
+        if pack.is_file():
+            files[f'/usr/share/{name}/{name}.bpk'] = (pack, False)
+        packages.append(Package(name, PROGRAMS[name], files, flags))
+    # The kernel as the image carries it; BARNIX_KERNELS=64 packs the 64-bit one. Opt-in: brm -S barnix-kernel
+    # (brm keeps the previous kernel as /boot/kernel.old.elf, GRUB waits two seconds and Esc shows the menu).
+    names = ('kernel64-main.elf', 'kernel64-main-efi.elf') if os.environ.get('BARNIX_KERNELS') == '64' else ('kernel.elf', 'kernel-efi.elf')
+    if all((ROOT / name).is_file() for name in names):
+        packages.append(Package('barnix-kernel', KERNEL, {'/boot/kernel.elf': (ROOT / names[0], False),
+                                                          '/boot/kernel-efi.elf': (ROOT / names[1], False)}, flags=''))
     examples = example_programs()
     if examples:
         packages.append(Package('examples', EXAMPLES, {f'/usr/bin/{p.name}': (p, True) for p in examples}))
     if gcc_files:
         packages.append(Package('gcc', GCC, gcc_files))
+    try:
+        packages.extend(firmware_packages())
+    except Exception as error:   # no linux-firmware on this computer
+        print('firmware packages skipped:', error)
     if (PYTHON_ROOT / 'usr/bin/python3').is_file():   # tools/python/build.sh
         files = {}
         for source in sorted(PYTHON_ROOT.rglob('*')):

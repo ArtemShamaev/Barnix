@@ -97,6 +97,25 @@ void fault_guard_leave(uint32_t previous_cr0)
     __asm__ volatile("mov %0, %%cr0" :: "r"(previous_cr0) : "memory");
 }
 
+/* run() swaps the caller's arena, guard page included: lift the guard meanwhile. */
+uint32_t fault_guard_suspend(void)
+{
+    uint32_t cr0, cr3;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    uint32_t index = (GUARD_PAGE >> 12) & 1023;
+    if (!(cr0 & 0x80000000U) || guard_table[index]) return 0;
+    guard_table[index] = GUARD_PAGE | 0x3U;
+    __asm__ volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) :: "memory");
+    return 1;
+}
+void fault_guard_resume(uint32_t was_closed)
+{
+    uint32_t cr3;
+    if (!was_closed) return;
+    guard_table[(GUARD_PAGE >> 12) & 1023] = 0;
+    __asm__ volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) :: "memory");
+}
+
 void fault_set_gate(unsigned int vector, void (*handler)(void))
 {
     idt[vector] = interrupt_gate(handler);

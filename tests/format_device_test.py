@@ -85,7 +85,8 @@ class FormatTests(unittest.TestCase):
         self.assertEqual([c[0] for c in calls], ['lsblk', 'lsblk', 'wipefs', 'mke2fs', 'mount'])
         mkfs = calls[3]
         self.assertEqual(mkfs[-2:], ['/dev/testdisk', str(5 * 1024 * 1024)])
-        self.assertIn('none,filetype,sparse_super', mkfs)
+        self.assertIn('none,filetype,sparse_super,extent,huge_file,dir_nlink', mkfs)
+        self.assertEqual(mkfs[mkfs.index('-t') + 1], 'ext4')
         self.assertNotIn('-q', mkfs)
         self.assertEqual(mkfs[mkfs.index('-E') + 1], 'nodiscard')
         self.assertIn('rw,nosuid,nodev', calls[-1])

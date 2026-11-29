@@ -3,6 +3,7 @@
  * its cause, RIP, CR2 and registers on COM1 and the console, then the CPU
  * halts: no silent triple-fault reboot. */
 #include "cpu.h"
+#include "restart.h"
 
 typedef struct {
     uint32_t reserved0;
@@ -63,6 +64,7 @@ static const char *const names[32] = {
     "#MF x87 error", "#AC alignment check", "#MC machine check", "#XM SSE error",
     "#VE virtualization", "#CP control protection",
 };
+const char *cpu_exception_name(uint64_t vector) { return vector < 32 && names[vector] ? names[vector] : "?"; }
 static char report[1024];
 static unsigned int length;
 
@@ -83,8 +85,42 @@ static void add_number(uint64_t value)
 static inline uint8_t inb(uint16_t port) { uint8_t v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(port)); return v; }
 static inline void outb(uint16_t port, uint8_t v) { __asm__ volatile("outb %0, %1" :: "a"(v), "Nd"(port)); }
 
-void cpu_exception(const CpuFrame *f)
+int (*cpu_fault_hook)(CpuFrame *frame);
+
+/* A native Barnix program (32-bit code in ring 0) crashed: say so and unwind it like Ctrl+Alt+Backspace,
+ * the kernel and the shell stay. A stack overflow into the guard page arrives as a double fault
+ * (the processor cannot push the exception frame on that stack). */
+extern int fault_native_active(void);
+extern unsigned long saved_kernel_stack;
+extern void elf_abort(void);
+static int native_crash(CpuFrame *f)
 {
+    if (!fault_native_active()) return 0;
+    int in_program = f->cs == SEL_KERNEL_CODE32 ||
+                     (f->vector == 8 && f->rip >= 0x01000000ULL && f->rip < 0x01400000ULL);
+    if (!in_program || !saved_kernel_stack) return 0;
+    uint64_t cr2;
+    __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    length = 0;
+    add("\nProgram crashed: ");
+    add(f->vector == 8 ? "stack overflow (#DF)" : f->vector < 32 && names[f->vector] ? names[f->vector] : "?");
+    add(", EIP "); add_hex(f->rip & 0xffffffffULL);
+    if (f->vector == 14) { add(", address "); add_hex(cr2); }
+    add("\n");
+    if (cpu_report_output) cpu_report_output(report);   /* the console is mirrored to the debug port */
+    f->rip = (uint64_t)(uintptr_t)elf_abort;
+    f->cs = SEL_KERNEL_CODE;
+    f->ss = SEL_KERNEL_DATA;
+    f->rsp = saved_kernel_stack;
+    f->rflags &= ~0x400ULL;   /* direction flag */
+    return 1;
+}
+
+/* Returns 1 when the hook dealt with the exception and the frame may resume. */
+int cpu_exception(CpuFrame *f)
+{
+    if (cpu_fault_hook && cpu_fault_hook(f)) return 1;
+    if (native_crash(f)) return 1;
     uint64_t cr2;
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
     length = 0;
@@ -96,11 +132,13 @@ void cpu_exception(const CpuFrame *f)
     if (f->vector == 14) { add(", address "); add_hex(cr2); }
     add("\nRAX "); add_hex(f->rax); add(" RBX "); add_hex(f->rbx); add(" RCX "); add_hex(f->rcx);
     add("\nRDX "); add_hex(f->rdx); add(" RSI "); add_hex(f->rsi); add(" RDI "); add_hex(f->rdi);
-    add("\nRBP "); add_hex(f->rbp); add(" RFLAGS "); add_hex(f->rflags); add("\nSystem halted.\n");
+    add("\nRBP "); add_hex(f->rbp); add(" RFLAGS "); add_hex(f->rflags); add("\nSystem halted.\nPress any key to restart.\n");
     for (unsigned int i = 0; i < length; i++) {
         for (int spin = 0; spin < 100000 && !(inb(0x3fd) & 0x20); spin++) {}
         outb(0x3f8, (uint8_t)report[i]);
         outb(0xe9, (uint8_t)report[i]);
     }
     if (cpu_report_output) cpu_report_output(report);
+    panic_restart_on_key();
+    return 0;
 }

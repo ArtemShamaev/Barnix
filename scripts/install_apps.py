@@ -6,7 +6,16 @@ import sys
 import tempfile
 
 
-def install(image, programs):
+def free_bytes(debug):
+    stats = debug('stats').stdout
+    free = block = 0
+    for line in stats.splitlines():
+        if line.startswith('Free blocks:'): free = int(line.split(':')[1])
+        elif line.startswith('Block size:'): block = int(line.split(':')[1])
+    return free * block
+
+
+def install(image, programs, packs=True):
     def debug(command):
         return subprocess.run(['debugfs', '-w', '-R', command, str(image)],
                               check=True, capture_output=True, text=True)
@@ -85,6 +94,18 @@ def install(image, programs):
                 imported = debug(f'write "{page}" /usr/share/doc/barnix/{page.name}')
                 if 'Allocated inode:' not in imported.stdout:
                     raise RuntimeError(imported.stdout + imported.stderr)
+        # Asset packs of the ported games (tools/pack_*.py): models, textures and sounds next to their programs.
+        for pack in (sorted((pathlib.Path(__file__).resolve().parent.parent / 'build').glob('*.bpk')) if packs else []):
+            if pack.stat().st_size + (2 << 20) > free_bytes(debug):   # debugfs reports success even when the data does not fit
+                print(f'install_apps: no room for {pack.name} in {image}, skipped', file=sys.stderr)
+                continue
+            for directory in ('/usr', '/usr/share', f'/usr/share/{pack.stem}'):
+                if 'Inode:' not in debug(f'stat {directory}').stdout:
+                    debug(f'mkdir {directory}')
+            debug(f'rm /usr/share/{pack.stem}/{pack.name}')
+            imported = debug(f'write "{pack}" /usr/share/{pack.stem}/{pack.name}')
+            if 'Allocated inode:' not in imported.stdout:
+                raise RuntimeError(imported.stdout + imported.stderr)
         for app in map(pathlib.Path, programs):
             app = app.resolve()
             if any(c in str(app) for c in '\n\r"\\') or len(app.name) > 23:
@@ -103,7 +124,9 @@ def install(image, programs):
                 dumped = pathlib.Path(temporary) / 'verify'
                 debug(f'dump {destination} "{dumped}"')
                 if dumped.read_bytes() != app.read_bytes():
-                    raise RuntimeError('Application import verification failed')
+                    a, b = dumped.read_bytes(), app.read_bytes()
+                    where = next((i for i in range(min(len(a), len(b))) if a[i] != b[i]), -1)
+                    raise RuntimeError(f'Application import verification failed: {app.name} ({len(a)} of {len(b)} bytes, first difference at {where})')
                 dumped.unlink()
         register(debug, pathlib.Path(temporary), [pathlib.Path(p).name for p in programs])
     subprocess.run(['e2fsck', '-fn', str(image)], check=True, capture_output=True)

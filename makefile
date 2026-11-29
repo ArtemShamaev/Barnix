@@ -102,7 +102,7 @@ rebuild:
 APP_FP = -march=pentium4 -mfpmath=sse -mincoming-stack-boundary=2
 APP_CFLAGS = -m32 $(APP_FP) -O2 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -U_FORTIFY_SOURCE -Wall -Wextra $(INCLUDES) -Iapps -Ibarnixiolib
 LINUX_COMMANDS = echo pwd cat ls touch write append cp true false uname sleep
-COMMANDS = beep play df diskinfo devices clear rm mkdir cd rmdir stat mv panic sync mount format unmount help init macro bnm get git brm chmod su sudo whoami useradd theme snake pong fdisk paint execute bcc barnocraft gouse gldemo glrunner java nova
+COMMANDS = beep play df diskinfo devices clear rm mkdir cd rmdir stat mv panic sync mount format unmount help init macro bnm get git brm chmod su sudo whoami useradd theme snake pong fdisk paint execute bcc barnocraft gouse gldemo glrunner breachline skyforge barnocraft3 bscities generals spacegun timecheck java nova bsracing vexillum
 APPS = apps/hello.elf apps/fileio.elf apps/theme.elf apps/snake.elf apps/asciiart.elf apps/excuse.elf apps/fortune.elf apps/pong.elf $(addprefix apps/bin/,$(sort $(COMMANDS) $(LINUX_COMMANDS)))
 
 apps: $(APPS)
@@ -183,6 +183,44 @@ BXGL_DEPS = $(BXGL_RUNTIME) BDK/runtime/gl_internal.h BDK/include/GL/gl.h BDK/in
 apps/bin/gldemo: apps/gldemo.c $(BXGL_DEPS) $(APP_GFX_DEPS)
 	mkdir -p apps/bin
 	$(CC) $(APP_CFLAGS) -DBARNIX_IN_TREE -IBDK/include -IBDK/runtime -nostdlib -static -no-pie -Wl,--build-id=none -Wl,--gc-sections -Wl,-T,apps/app.ld -ffunction-sections -fdata-sections apps/start.c apps/runtime.c kernel/text.c BDK/runtime/gfx.c $(BXGL_RUNTIME) $< -o $@
+	python3 scripts/mark_barnix_elf.py $@
+
+BREACHLINE_SOURCES = apps/breachline.c apps/breachline_data.inc apps/breachline_game.inc apps/breachline_ai.inc apps/breachline_maps.h apps/breachline_textures.h apps/breachline_models.inc apps/breachline_models.bin apps/breachline_arms.bin
+apps/breachline_maps.h: scripts/breachline_maps.js
+	@test -f $@ || { echo "apps/breachline_maps.h is generated: node scripts/breachline_maps.js <Breachline>/maps.js $@"; exit 1; }
+apps/bin/breachline: $(BREACHLINE_SOURCES) $(BXGL_DEPS) $(APP_GFX_DEPS)
+	mkdir -p apps/bin
+	$(CC) $(APP_CFLAGS) -O3 -DBXGL_NO_SMALL_ARENA -DBARNIX_IN_TREE -IBDK/include -IBDK/runtime -nostdlib -static -no-pie -Wl,--build-id=none -Wl,--gc-sections -Wl,-T,apps/app.ld -ffunction-sections -fdata-sections apps/start.c apps/runtime.c kernel/text.c BDK/runtime/gfx.c BDK/runtime/sound.c $(BXGL_RUNTIME) apps/breachline.c -lgcc -o $@
+	python3 scripts/mark_barnix_elf.py $@
+
+SKYFORGE_SOURCES = apps/skyforge.c apps/skyforge_world.inc apps/skyforge_phys.inc apps/skyforge_specs.inc apps/skyforge_missions.inc apps/skyforge_gfx.inc
+apps/bin/skyforge: $(SKYFORGE_SOURCES) $(BXGL_DEPS) $(APP_GFX_DEPS)
+	mkdir -p apps/bin
+	$(CC) $(APP_CFLAGS) -O3 -DBXGL_NO_SMALL_ARENA -DBARNIX_IN_TREE -IBDK/include -IBDK/runtime -nostdlib -static -no-pie -Wl,--build-id=none -Wl,--gc-sections -Wl,-T,apps/app.ld -ffunction-sections -fdata-sections apps/start.c apps/runtime.c kernel/text.c BDK/runtime/gfx.c BDK/runtime/sound.c $(BXGL_RUNTIME) apps/skyforge.c -lgcc -o $@
+	python3 scripts/mark_barnix_elf.py $@
+
+BARNOCRAFT3_SOURCES = apps/barnocraft3.c apps/bc3_play.inc apps/bc3_data.inc apps/bc3_atlas.bin
+apps/bin/barnocraft3: $(BARNOCRAFT3_SOURCES) $(BXGL_DEPS) $(APP_GFX_DEPS)
+	mkdir -p apps/bin
+	$(CC) $(APP_CFLAGS) -O3 -DBXGL_NO_SMALL_ARENA -DBARNIX_IN_TREE -IBDK/include -IBDK/runtime -nostdlib -static -no-pie -Wl,--build-id=none -Wl,--gc-sections -Wl,-T,apps/app.ld -ffunction-sections -fdata-sections apps/start.c apps/runtime.c kernel/text.c BDK/runtime/gfx.c BDK/runtime/sound.c $(BXGL_RUNTIME) apps/barnocraft3.c -lgcc -o $@
+	python3 scripts/mark_barnix_elf.py $@
+
+BSCITIES_SOURCES = apps/bscities.c apps/bsc_defs.inc apps/bsc_sim.inc apps/bsc_draw.inc
+apps/bin/bscities: $(BSCITIES_SOURCES) $(BXGL_DEPS) $(APP_GFX_DEPS)
+	mkdir -p apps/bin
+	$(CC) $(APP_CFLAGS) -O3 -DBXGL_NO_SMALL_ARENA -DBARNIX_IN_TREE -IBDK/include -IBDK/runtime -nostdlib -static -no-pie -Wl,--build-id=none -Wl,--gc-sections -Wl,-T,apps/app.ld -ffunction-sections -fdata-sections apps/start.c apps/runtime.c kernel/text.c BDK/runtime/gfx.c BDK/runtime/sound.c $(BXGL_RUNTIME) apps/bscities.c -lgcc -o $@
+	python3 scripts/mark_barnix_elf.py $@
+
+GENERALS_SOURCES = apps/generals.c apps/gen_defs.inc apps/gen_sim.inc apps/gen_game.inc
+apps/bin/generals: $(GENERALS_SOURCES) $(BXGL_DEPS) $(APP_GFX_DEPS)
+	mkdir -p apps/bin
+	$(CC) $(APP_CFLAGS) -O3 -DBXGL_NO_SMALL_ARENA -DBARNIX_IN_TREE -IBDK/include -IBDK/runtime -nostdlib -static -no-pie -Wl,--build-id=none -Wl,--gc-sections -Wl,-T,apps/app.ld -ffunction-sections -fdata-sections apps/start.c apps/runtime.c kernel/text.c BDK/runtime/gfx.c BDK/runtime/sound.c $(BXGL_RUNTIME) apps/generals.c -lgcc -o $@
+	python3 scripts/mark_barnix_elf.py $@
+
+SPACEGUN_SOURCES = apps/spacegun.c apps/sg_common.inc apps/sg_space.inc apps/sg_station.inc
+apps/bin/spacegun: $(SPACEGUN_SOURCES) $(BXGL_DEPS) $(APP_GFX_DEPS)
+	mkdir -p apps/bin
+	$(CC) $(APP_CFLAGS) -O3 -DBXGL_NO_SMALL_ARENA -DBARNIX_IN_TREE -IBDK/include -IBDK/runtime -nostdlib -static -no-pie -Wl,--build-id=none -Wl,--gc-sections -Wl,-T,apps/app.ld -ffunction-sections -fdata-sections apps/start.c apps/runtime.c kernel/text.c BDK/runtime/gfx.c BDK/runtime/sound.c $(BXGL_RUNTIME) apps/spacegun.c -lgcc -o $@
 	python3 scripts/mark_barnix_elf.py $@
 
 apps/bin/glrunner: apps/glrunner.c $(BXGL_DEPS) $(APP_GFX_DEPS)
@@ -393,17 +431,17 @@ live-ext2-gcc.img: $(APPS) scripts/make_live_image.py scripts/install_apps.py sc
 # Hybrid: Legacy BIOS (i386-pc) and UEFI (x86_64-efi), also on a USB stick.
 barnix.iso: kernel.elf kernel-efi.elf live-ext2.img kernel/grub.cfg
 	mkdir -p $(GRUB_DIR)
-	cp kernel.elf kernel-efi.elf $(BOOT_DIR)/
-	cp live-ext2.img $(BOOT_DIR)/
-	cp kernel/grub.cfg $(GRUB_DIR)/
+	cp -f kernel.elf kernel-efi.elf $(BOOT_DIR)/
+	cp -f live-ext2.img $(BOOT_DIR)/
+	cp -f kernel/grub.cfg $(GRUB_DIR)/
 	grub-mkrescue -o barnix.iso $(ISO_DIR) -- -volid BARNIX
 
 GCC_ISO_DIR = $(ISO_DIR)-gcc
 barnix-gcc.iso: kernel.elf kernel-efi.elf live-ext2-gcc.img kernel/grub.cfg
 	mkdir -p $(GCC_ISO_DIR)/boot/grub
-	cp kernel.elf kernel-efi.elf $(GCC_ISO_DIR)/boot/
-	cp live-ext2-gcc.img $(GCC_ISO_DIR)/boot/live-ext2.img
-	cp kernel/grub.cfg $(GCC_ISO_DIR)/boot/grub/
+	cp -f kernel.elf kernel-efi.elf $(GCC_ISO_DIR)/boot/
+	cp -f live-ext2-gcc.img $(GCC_ISO_DIR)/boot/live-ext2.img
+	cp -f kernel/grub.cfg $(GCC_ISO_DIR)/boot/grub/
 	grub-mkrescue -o $@ $(GCC_ISO_DIR) -- -volid BARNIX
 
 # =========================
@@ -458,7 +496,7 @@ run_usb: barnix.iso apps
 
 clean:
 	rm -rf build
-	rm -f tests/fs_test tests/vfs_test tests/text_test tests/shell_parse_test
+	rm -f tests/fs_test tests/fat_test tests/ext4_test tests/vfs_test tests/text_test tests/shell_parse_test
 	rm -rf apps/gouse/obj
 	rm -f tests/elf_test $(APPS) apps/barnocraft_assets.h apps/gouse/gouse_assets.h apps/barnocraft_game.o apps/barnocraft_sounds.h apps/gouse/gouse_sounds.h apps/arcade_sounds.h drivers/sound/system_sounds.h
 	rm -f kernel.elf kernel-test.elf userland/linux-probe.elf userland/exec-parent.elf userland/exec-child.elf userland/fork-probe.elf userland/preempt-probe.elf userland/signal-probe.elf
@@ -620,6 +658,16 @@ endif
 img:
 	python3 scripts/managed_disks.py create
 
+.PHONY: test-fat
+test-fat:
+	$(CC) -ffreestanding -fno-builtin -Wall -Wextra $(INCLUDES) tests/fat_test.c -o tests/fat_test
+	python3 tests/fat_test.py
+
+.PHONY: test-ext4
+test-ext4:
+	$(CC) -ffreestanding -fno-builtin -Wall -Wextra $(INCLUDES) tests/ext4_test.c -o tests/ext4_test
+	python3 tests/ext4_test.py
+
 .PHONY: test-vfs
 test-vfs:
 	$(CC) -ffreestanding -fno-builtin -Wall -Wextra $(INCLUDES) tests/vfs_test.c -o tests/vfs_test
@@ -658,6 +706,7 @@ Setup/kernel.elf: $(filter-out build/kernel.o,$(OBJS)) build/setup/kernel.o buil
 	$(LD) $(LDFLAGS) -o $@ $(filter-out build/kernel.o,$(OBJS)) build/setup/kernel.o build/setup/wizard.o $(SETUP_EXTRA)
 .PHONY: setup setup-build setup-build-gcc run-setup run-setup-gcc test-setup
 FIRMWARE ?= legacy
+comma := ,
 export SETUP_DISK
 setup: setup-build
 SETUP_ISOS = barnix-setup.iso
@@ -722,9 +771,27 @@ Setup/kernel-efi.elf: $(filter-out build/kernel.o build/boot.o,$(OBJS)) build/bo
 	$(LD) $(LDFLAGS) -o $@ $(filter-out build/kernel.o build/boot.o,$(OBJS)) build/boot-efi.o build/setup/kernel-efi.o build/setup/wizard-efi.o $(SETUP_EXTRA)
 -include build/boot-efi.d build/kernel-efi.d build/setup/kernel-efi.d build/setup/wizard-efi.d
 
-.PHONY: test-setup-efi
+.PHONY: test-setup-efi test-setup-gpt
+test-setup-gpt: setup-build
+	python3 tests/setup_gpt_test.py
 test-setup-efi: setup-build
 	python3 Setup/test_efi.py
+
+# The same installations with the 64-bit installer and kernels (make setup64)
+.PHONY: test-setup64
+test-setup64: setup64
+	SETUP64=1 python3 Setup/test_setup.py
+	cd Setup && SETUP64=1 python3 test_efi.py
+
+# brm replaces the kernel from a local repository and keeps the old one (64-bit guest)
+.PHONY: test-brm-kernel
+test-brm-kernel: barnix64-disk.iso kernel64-main.elf kernel64-main-efi.elf live-ext2.img
+	python3 tests/brm_kernel_test.py
+
+# crashing Barnix programs are stopped on the 64-bit kernel (also on an extra core), the shell stays
+.PHONY: test-x86_64-faults
+test-x86_64-faults: barnix64-disk.iso tests/fault_probe.elf live-ext2.img
+	python3 tests/x86_64_fault_test.py
 
 .PHONY: test-rtw8821ce-emulator
 # Wi-Fi bring-up: talks to `bnm debug` on a Barnix machine on this network
@@ -928,7 +995,7 @@ test-bulk-fs:
 # =========================
 # x86_64 port (branch x86_64), stage 0: long-mode boot on BIOS and UEFI
 # =========================
-CFLAGS64 = -O2 -m64 -Ikernel/arch/x86_64 -mcmodel=small -mno-red-zone -mgeneral-regs-only -ffreestanding -nostdlib -fno-pie -fno-pic -fno-stack-protector -U_FORTIFY_SOURCE -fno-asynchronous-unwind-tables -Wall -Wextra $(WERROR) $(INCLUDES) -MMD -MP
+CFLAGS64 = -O2 -m64 -Ikernel/arch/x86_64 -mcmodel=small -mno-red-zone -mgeneral-regs-only -ffreestanding -nostdlib -fno-pie -fno-pic -fno-stack-protector -U_FORTIFY_SOURCE -fno-asynchronous-unwind-tables -Wall -Wextra $(WERROR) $(INCLUDES) $(EXTRA64) -MMD -MP
 LDFLAGS64 = -m elf_x86_64 -z max-page-size=0x1000 -T kernel/arch/x86_64/linker.ld
 OBJS64 = build/x86_64/boot.o build/x86_64/cpu_entry.o build/x86_64/cpu.o build/x86_64/memory64.o build/x86_64/stage0.o
 
@@ -948,8 +1015,215 @@ barnix64.iso: kernel64.elf
 	printf 'set timeout=0\nmenuentry "Barnix x86_64" {\n    multiboot /boot/kernel64.elf\n    boot\n}\n' > build/iso64/boot/grub/grub.cfg
 	grub-mkrescue -o $@ build/iso64 -- -volid BARNIX64 2>/dev/null
 
+# Stage 2: the main kernel sources linked 64-bit (identity-mapped, programs come in stage 3)
+K64_SRCS = kernel/barnix.c kernel/memory.c kernel/text.c kernel/lang.c kernel/settings.c kernel/rtc.c kernel/timer.c \
+	kernel/fs/fs.c kernel/fs/disk.c \
+	kernel/shell/bssh.c kernel/shell/shell_parse.c drivers/input/keyboard.c drivers/input/mouse.c drivers/storage/storage_pci.c \
+	drivers/usb/usb_storage.c drivers/usb/usb_hid.c drivers/usb/usb_xhci.c drivers/usb/usb_legacy.c \
+	drivers/net/net.c drivers/net/net_e1000.c drivers/net/net_pcnet.c drivers/net/net_realtek.c drivers/net/net_tcp.c drivers/net/net_vwifi.c \
+	drivers/net/wifi.c drivers/net/wifi_crypto.c drivers/net/wifi_iwl.c drivers/net/wifi_rtw8821ce.c drivers/net/rtw8821c_tables.c \
+	drivers/sound/audio.c drivers/sound/system_sound.c \
+	drivers/video/font.c drivers/video/console_video.c drivers/video/video_rgb.c \
+	kernel/elf.c kernel/elf_format.c kernel/arch/x86_64/api32.c \
+	kernel/linux/linux_exec.c kernel/linux/linux_task.c kernel/linux/linux_syscall.c kernel/linux/linux_unix.c kernel/linux/linux_proc.c \
+	kernel/linux/linux_input.c kernel/linux/linux_tty.c kernel/linux/linux_net.c kernel/linux/linux_pages.c kernel/linux/linux_idt.c kernel/linux/linux_tss.c \
+	kernel/arch/x86_64/linux64_memory.c kernel/arch/x86_64/linux64_cpu.c kernel/arch/x86_64/smp64.c \
+	kernel/arch/x86_64/kmain.c kernel/arch/x86_64/irq64.c kernel/arch/x86_64/stubs64.c
+K64_OBJS = $(patsubst %.c,build/k64/%.o,$(K64_SRCS)) build/k64/boot.o build/k64/cpu_entry.o build/k64/cpu.o build/k64/memory64.o build/k64/irq_entry64.o build/k64/compat.o build/k64/linux64_entry.o build/k64/smp_entry.o build/k64/smp_ap64.o
+build/k64/%.o: %.c makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -DBARNIX_X86_64 -c $< -o $@
+build/k64/boot.o build/k64/cpu_entry.o build/k64/irq_entry64.o build/k64/compat.o build/k64/linux64_entry.o build/k64/smp_ap64.o: build/k64/%.o: kernel/arch/x86_64/%.S makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -c $< -o $@
+build/k64/smp_entry.o: kernel/smp_entry.S makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -c $< -o $@
+build/k64/cpu.o: kernel/arch/x86_64/cpu.c makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -c $< -o $@
+build/k64/memory64.o: kernel/arch/x86_64/memory64.c makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -c $< -o $@
+kernel64-main.elf: $(K64_OBJS) kernel/arch/x86_64/linker.ld
+	$(LD) $(LDFLAGS64) -o $@ $(K64_OBJS)
+-include $(K64_OBJS:.o=.d)
+
+# The same kernel for UEFI machines: the Multiboot header asks GRUB for a framebuffer
+K64E_OBJS = $(patsubst %.c,build/k64e/%.o,$(K64_SRCS)) build/k64e/boot.o build/k64e/cpu_entry.o build/k64e/cpu.o build/k64e/memory64.o build/k64e/irq_entry64.o build/k64e/compat.o build/k64e/linux64_entry.o build/k64e/smp_entry.o build/k64e/smp_ap64.o
+build/k64e/%.o: %.c makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -DBARNIX_X86_64 -DBARNIX_EFI -c $< -o $@
+build/k64e/boot.o build/k64e/cpu_entry.o build/k64e/irq_entry64.o build/k64e/compat.o build/k64e/linux64_entry.o build/k64e/smp_ap64.o: build/k64e/%.o: kernel/arch/x86_64/%.S makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -c $< -o $@
+build/k64e/smp_entry.o: kernel/smp_entry.S makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -c $< -o $@
+build/k64e/cpu.o: kernel/arch/x86_64/cpu.c makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -c $< -o $@
+build/k64e/memory64.o: kernel/arch/x86_64/memory64.c makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -c $< -o $@
+kernel64-main-efi.elf: $(K64E_OBJS) kernel/arch/x86_64/linker.ld
+	$(LD) $(LDFLAGS64) -o $@ $(K64E_OBJS)
+-include $(K64E_OBJS:.o=.d)
+
+# The installer on the 64-bit kernels: make setup64 -> barnix64-setup.iso (the installed system boots kernel64-main*.elf)
+build/k64s/kmain.o: kernel/arch/x86_64/kmain.c Setup/setup.h makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -DBARNIX_X86_64 -DBARNIX_SETUP -c $< -o $@
+build/k64s/wizard.o: Setup/wizard.c Setup/setup.h Setup/build/profiles.h makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -DBARNIX_X86_64 -c $< -o $@
+build/k64s/package.o: Setup/package.c Setup/package.h Setup/sha256.h makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -DBARNIX_X86_64 -c $< -o $@
+build/k64s/sha256.o: Setup/sha256.c Setup/sha256.h makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -DBARNIX_X86_64 -c $< -o $@
+build/k64se/kmain.o: kernel/arch/x86_64/kmain.c Setup/setup.h makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -DBARNIX_X86_64 -DBARNIX_SETUP -DBARNIX_EFI -c $< -o $@
+build/k64se/wizard.o: Setup/wizard.c Setup/setup.h Setup/build/profiles.h makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS64) -DBARNIX_X86_64 -DBARNIX_EFI -c $< -o $@
+SETUP64_EXTRA = build/k64s/package.o build/k64s/sha256.o
+Setup/kernel64.elf: $(filter-out build/k64/kernel/arch/x86_64/kmain.o,$(K64_OBJS)) build/k64s/kmain.o build/k64s/wizard.o $(SETUP64_EXTRA) kernel/arch/x86_64/linker.ld
+	$(LD) $(LDFLAGS64) -o $@ $(filter-out build/k64/kernel/arch/x86_64/kmain.o,$(K64_OBJS)) build/k64s/kmain.o build/k64s/wizard.o $(SETUP64_EXTRA)
+Setup/kernel64-efi.elf: $(filter-out build/k64e/kernel/arch/x86_64/kmain.o,$(K64E_OBJS)) build/k64se/kmain.o build/k64se/wizard.o $(SETUP64_EXTRA) kernel/arch/x86_64/linker.ld
+	$(LD) $(LDFLAGS64) -o $@ $(filter-out build/k64e/kernel/arch/x86_64/kmain.o,$(K64E_OBJS)) build/k64se/kmain.o build/k64se/wizard.o $(SETUP64_EXTRA)
+-include build/k64s/kmain.d build/k64s/wizard.d build/k64se/kmain.d build/k64se/wizard.d
+.PHONY: setup64 run-setup64
+setup64: kernel64-main.elf kernel64-main-efi.elf Setup/kernel64.elf Setup/kernel64-efi.elf live-ext2.img $(NOVA_EXAMPLES) Setup/build.py Setup/packages.py Setup/profiles.json
+	python3 Setup/packages.py --gcc-image live-ext2-gcc.img
+	BARNIX_KERNELS=64 python3 Setup/build.py
+run-setup64: setup64
+	python3 Setup/run.py --iso barnix64-setup.iso --firmware $(FIRMWARE)
+
+# Release images: the 64-bit system by default (make release), the 32-bit one with ARCH=32.
+#   64: barnix64-setup.iso (installer, BIOS and UEFI) and barnix64-main.iso (live CD)
+#   32: barnix-setup.iso and barnix.iso
+ARCH ?= 64
+.PHONY: release
+ifeq ($(ARCH),32)
+release: barnix.iso setup-build
+	@echo "Release (32-bit): barnix-setup.iso barnix.iso"
+else
+release: barnix64-main.iso setup64
+	@echo "Release (64-bit): barnix64-setup.iso barnix64-main.iso"
+endif
+
+barnix64-main.iso: kernel64-main.elf kernel64-main-efi.elf live-ext2.img
+	mkdir -p build/iso64m/boot/grub
+	cp -f kernel64-main.elf build/iso64m/boot/kernel64.elf
+	cp -f kernel64-main-efi.elf build/iso64m/boot/kernel64-efi.elf
+	cp -f live-ext2.img build/iso64m/boot/
+	printf 'set timeout=0\nif [ "$$grub_platform" = "efi" ]; then\n    insmod efi_gop\n    insmod efi_uga\n    set gfxpayload=auto\n    set kernel=/boot/kernel64-efi.elf\nelse\n    set kernel=/boot/kernel64.elf\nfi\nmenuentry "Barnix x86_64" {\n    multiboot $$kernel live\n    module /boot/live-ext2.img\n    boot\n}\n' > build/iso64m/boot/grub/grub.cfg
+	grub-mkrescue -o $@ build/iso64m -- -volid BARNIX64M 2>/dev/null
+
+# The 64-bit live CD in QEMU; FIRMWARE=efi boots it under OVMF (UEFI) instead of the BIOS; RAM is in MiB
+RAM ?= 2048
+.PHONY: run-cd64
+run-cd64: barnix64-main.iso
+	$(if $(filter efi,$(FIRMWARE)),test -f build/OVMF_VARS64.fd || { mkdir -p build; cp /usr/share/edk2/x64/OVMF_VARS.4m.fd build/OVMF_VARS64.fd; })
+	$(QEMU_WIFI) qemu-system-x86_64 $(shell python3 scripts/qemu_host.py qemu-system-x86_64) -m $(RAM)M $(QEMU_NET) \
+		$(if $(filter efi,$(FIRMWARE)),-drive if=pflash$(comma)format=raw$(comma)readonly=on$(comma)file=/usr/share/edk2/x64/OVMF_CODE.4m.fd -drive if=pflash$(comma)format=raw$(comma)file=build/OVMF_VARS64.fd) \
+		-boot d -drive file=barnix64-main.iso,media=cdrom,if=ide,index=3
+
+# Same kernel, but it takes an ATA disk first (the live image is only the fallback)
+barnix64-disk.iso: barnix64-main.iso
+	mkdir -p build/iso64d/boot/grub
+	cp -f build/iso64m/boot/kernel64.elf build/iso64m/boot/kernel64-efi.elf build/iso64m/boot/live-ext2.img build/iso64d/boot/
+	sed 's/ live$$//' build/iso64m/boot/grub/grub.cfg > build/iso64d/boot/grub/grub.cfg
+	grub-mkrescue -o $@ build/iso64d -- -volid BARNIX64D 2>/dev/null
+
 .PHONY: test-x86_64 run64
 test-x86_64: barnix64.iso
 	python3 tests/x86_64_boot_test.py
 run64: barnix64.iso
 	qemu-system-x86_64 -m 2048M -cdrom barnix64.iso
+
+# Breachline on the host: the bots play every mode on several maps without a window.
+.PHONY: test-breachline
+test-breachline:
+	sh tests/breachline_host.sh /tmp/barnix-breachline-test
+	for m in 0 1 2 3; do /tmp/barnix-breachline-test auto mode=$$m map=$$((m * 3)) sim=8 frames=1500 2>&1 | grep -q '^breachline: round' || exit 1; done
+	@echo "Breachline host test OK"
+
+# Skyforge on the host: the autopilot takes off with every aircraft and must not crash on the runway.
+.PHONY: test-skyforge
+test-skyforge:
+	sh tests/skyforge_host.sh /tmp/barnix-skyforge-test
+	for p in 0 2 3 4 5 6 7 9 10 11 12; do /tmp/barnix-skyforge-test auto plane=$$p sim=3 frames=1200 2>&1 | tail -1 | grep -q 'crashed 0' || exit 1; done
+	@echo "Skyforge host test OK"
+
+.PHONY: assets-spacegun assets-generals
+# the asset packs come from the Godot projects (~/SpaceGun, ~/Generals); needs ffmpeg and python3 with numpy and Pillow
+assets-spacegun:
+	python3 tools/pack_spacegun.py
+assets-generals:
+	python3 tools/pack_generals.py
+
+.PHONY: test-spacegun
+test-spacegun:
+	sh tests/spacegun_host.sh /tmp/barnix-sg-test
+	/tmp/barnix-sg-test auto2 frames=700 2>&1 | tail -1 | grep -q 'ended 1'
+	/tmp/barnix-sg-test auto1 frames=300 2>&1 | tail -1 | grep -q 'spacegun: state'
+
+.PHONY: test-generals
+test-generals:
+	sh tests/generals_host.sh /tmp/barnix-gen-test
+	/tmp/barnix-gen-test auto frames=1500 2>&1 | tail -1 | grep -q 'generals: t'
+
+.PHONY: test-bscities
+test-bscities:
+	sh tests/bscities_host.sh /tmp/barnix-bsc-test
+	/tmp/barnix-bsc-test auto frames=60 2>&1 | tail -1 | grep -q 'bscities: day'
+
+.PHONY: test-barnocraft3
+test-barnocraft3:
+	sh tests/barnocraft3_host.sh /tmp/barnix-bc3-test
+	/tmp/barnix-bc3-test auto frames=200 2>&1 | tail -1 | grep -q 'health 20'
+	@echo "Barnocraft 3D host test OK"
+
+# Gouse Web's JPEG decoder against Pillow (baseline, progressive, 4:4:4, gray).
+.PHONY: test-web-jpeg
+test-web-jpeg:
+	gcc -O2 -Wall -o /tmp/barnix-web-jpeg tests/web_jpeg_test.c -lm
+	python3 tests/web_jpeg_test.py /tmp/barnix-web-jpeg
+
+# bwine runs Barnix executables (BE) on a Linux PC: `bwine apps/bin/barnocraft3`.
+# 32-bit host program (needs lib32 X11 and ALSA); see tools/bwine/bwine.c.
+tools/bwine/bwine: tools/bwine/bwine.c drivers/video/font.c kernel/text.c include/abi/app_abi.h
+	gcc -m32 -O2 -no-pie -Wall -Wextra -Wno-unused-parameter -idirafter include/abi -idirafter kernel -idirafter include tools/bwine/bwine.c drivers/video/font.c kernel/text.c -o $@ -lX11 -lasound -lpthread
+.PHONY: bwine
+bwine: tools/bwine/bwine
+
+# Games exported from Godot projects by bgodot (the projects live in $(GODOT_PROJECTS), default ~).
+GODOT_PROJECTS ?= $(HOME)
+BSRACING_SOURCES = apps/bsracing.c apps/bsr_sim.inc apps/bsr_main.inc apps/bsr_city.inc apps/bsr_career.inc apps/bpak.inc
+build/bsracing.bpk: tools/pack_bsracing.py tools/bpaklib.py $(wildcard $(GODOT_PROJECTS)/BS_Rasing/assets/*/*)
+	python3 tools/pack_bsracing.py $(GODOT_PROJECTS)/BS_Rasing/assets $@
+.PHONY: assets-bsracing
+assets-bsracing: build/bsracing.bpk
+apps/bin/bsracing: $(BSRACING_SOURCES) build/bsracing.bpk $(BXGL_DEPS) $(APP_GFX_DEPS)
+	mkdir -p apps/bin
+	$(CC) $(APP_CFLAGS) -O3 -DBXGL_NO_SMALL_ARENA -DBARNIX_IN_TREE -IBDK/include -IBDK/runtime -nostdlib -static -no-pie -Wl,--build-id=none -Wl,--gc-sections -Wl,-T,apps/app.ld -ffunction-sections -fdata-sections apps/start.c apps/runtime.c kernel/text.c BDK/runtime/gfx.c BDK/runtime/sound.c $(BXGL_RUNTIME) apps/bsracing.c -lgcc -o $@
+	python3 scripts/mark_barnix_elf.py $@
+build/vexillum.bpk apps/bin/vexillum: build/bgodot-rt.elf tools/bgodot/gdc.py tools/bgodot/bgodot.py $(wildcard $(GODOT_PROJECTS)/Vexillum_Sands_of_Egypt/scripts/*.gd $(GODOT_PROJECTS)/Vexillum_Sands_of_Egypt/scripts/*/*.gd)
+	mkdir -p apps/bin build
+	python3 tools/bgodot/bgodot.py $(GODOT_PROJECTS)/Vexillum_Sands_of_Egypt apps/bin vexillum --sidecar build/vexillum.bpk
+
+# bgodot: the libgd runtime (GDScript interpreter and engine on the BDK). A Godot project is turned into one
+# executable by `python3 tools/bgodot/bgodot.py PROJECT OUTDIR`, which appends the compiled game to this program.
+BGODOT_RT = $(wildcard tools/bgodot/rt/*.c) $(wildcard tools/bgodot/rt/*.inc) $(wildcard tools/bgodot/rt/*.h)
+BGODOT_SRC = tools/bgodot/rt/gd_core.c tools/bgodot/rt/gd_interp.c tools/bgodot/rt/gd_builtin.c tools/bgodot/rt/gd_engine.c tools/bgodot/rt/gd_res.c tools/bgodot/rt/gd_ui.c tools/bgodot/rt/gd_render.c tools/bgodot/rt/gd_main.c tools/bgodot/rt/gd_str.c
+build/bgodot-rt.elf: $(BGODOT_RT) $(BXGL_DEPS) $(APP_GFX_DEPS)
+	python3 tools/bgodot/rt/gen_names.py
+	@mkdir -p build
+	$(CC) $(APP_CFLAGS) -O2 -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -Wno-sign-compare -DBXGL_NO_SMALL_ARENA -DBARNIX_IN_TREE -IBDK/include -IBDK/runtime -Itools/bgodot/rt -Ikernel -nostdlib -static -no-pie -Wl,--build-id=none -Wl,--gc-sections -Wl,-T,apps/app.ld -ffunction-sections -fdata-sections apps/start.c apps/runtime.c kernel/text.c BDK/runtime/gfx.c BDK/runtime/sound.c $(BXGL_RUNTIME) $(BGODOT_SRC) -lgcc -o $@
+	python3 scripts/mark_barnix_elf.py $@
+.PHONY: bgodot-rt
+bgodot-rt: build/bgodot-rt.elf

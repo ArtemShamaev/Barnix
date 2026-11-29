@@ -20,6 +20,14 @@
 #include "mouse.h"
 #include "linux_limits.h"
 void set_cursor(int x, int y);
+#ifdef __x86_64__
+#include "api32.h"
+#define SAVE_FLAGS_STI(f) __asm__ volatile("pushfq; popq %0; sti" : "=r"(f) : : "memory")
+#define RESTORE_FLAGS(f) __asm__ volatile("pushq %0; popfq" : : "r"(f) : "memory", "cc")
+#else
+#define SAVE_FLAGS_STI(f) __asm__ volatile("pushfl; popl %0; sti" : "=r"(f) : : "memory")
+#define RESTORE_FLAGS(f) __asm__ volatile("pushl %0; popfl" : : "r"(f) : "memory", "cc")
+#endif
 
 /* Keep the legacy arena at 4 MiB, but allow Linux ELF files with larger
  * on-disk sections when extended RAM is available. */
@@ -246,7 +254,11 @@ static int run_once(const char *name, int argc, const char *const *argv, int *st
             image_end = plan.segments[i].address + plan.segments[i].memory_size;
     keyboard_take_stop();   /* a combination pressed before is not for this one */
     unsigned int paging = fault_guard_enter(image_end);
+#ifdef __x86_64__
+    *status = api32_run(plan.entry, &compatibility, argc, argv, (void *)APP_STACK_TOP);
+#else
     *status = elf_enter(plan.entry, &compatibility, argc, argv, (void *)APP_STACK_TOP);
+#endif
     fault_guard_leave(paging);
     if (!for_linux) console_ansi_reset();   /* the Linux terminal keeps its state */
     if (!nested) { video_present(0, 0, 0); audio_reset(); memory_app_release(); last_frame = 0; area_w = area_h = 0; run_as_root = 0; }
@@ -267,7 +279,7 @@ static int run_once(const char *name, int argc, const char *const *argv, int *st
  * the caller comes back as it was. What the program prints is collected;
  * one that needs the keyboard or the screen gets the text console, or
  * (ABI 14 run_area) a rectangle of the caller's last frame: a window. */
-extern unsigned int saved_kernel_stack;
+extern unsigned long saved_kernel_stack;
 static unsigned char nested_stack[65536] __attribute__((aligned(16)));
 static char nested_output[65536];
 static BarnixAPI nested_api;
@@ -503,7 +515,8 @@ static void nested_watch(void)
 }
 static void nested_body(void)
 {
-    unsigned int saved = saved_kernel_stack;
+    unsigned long saved = saved_kernel_stack;
+    uint32_t guard = fault_guard_suspend();   /* the arena is copied whole, guard page too */
     audio_stop(-1);   /* the caller's clips live in its arena */
     memcpy(job.swap, (void *)APP_LOAD_MIN, APP_STACK_TOP - APP_LOAD_MIN);
     nested = 1; nested_shown = 0; running = 0; window_tui = 0; window_dirty = 0;
@@ -536,15 +549,27 @@ static void nested_body(void)
     running = 1; nested = 0;
     saved_kernel_stack = saved;
     memcpy((void *)APP_LOAD_MIN, job.swap, APP_STACK_TOP - APP_LOAD_MIN);
+    fault_guard_resume(guard);
 }
 static void on_stack(void (*fn)(void), void *top)
 {
+#ifdef __x86_64__
+    __asm__ volatile("mov %%rsp, %%rbx\n\t"
+                     "mov %%rdi, %%rsp\n\t"
+                     "push %%rbx\n\t"
+                     "sub $8, %%rsp\n\t"
+                     "call *%%rsi\n\t"
+                     "add $8, %%rsp\n\t"
+                     "pop %%rsp"
+                     :: "S"(fn), "D"(top) : "rax", "rbx", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory", "cc");
+#else
     __asm__ volatile("movl %%esp, %%ebx\n\t"
                      "movl %%edi, %%esp\n\t"
                      "pushl %%ebx\n\t"
                      "call *%%esi\n\t"
                      "popl %%esp"
                      :: "S"(fn), "D"(top) : "eax", "ebx", "ecx", "edx", "memory", "cc");
+#endif
 }
 static int app_run(const char *path, int argc, const char *const *argv, char *output, unsigned int capacity, void *swap, int *status)
 {
@@ -586,6 +611,12 @@ static int app_run(const char *path, int argc, const char *const *argv, char *ou
     if (status) *status = job.status;
     return job.result < 0 ? job.result : (int)n;
 }
+
+#ifdef __x86_64__
+/* api32.c: run() of a 32-bit program, its argument list already widened. */
+int elf_app_run(const char *path, int argc, const char *const *argv, char *output, unsigned int capacity, void *swap, int *status)
+{ return app_run(path, argc, argv, output, capacity, swap, status); }
+#endif
 
 /* Unwind the native application's stack before loading another image. This
  * keeps elf_enter's single saved kernel stack and the one application arena
@@ -653,7 +684,7 @@ static int run_sudo(int argc, const char *const *argv, int *status)
     if (argc < 2) { println(RED, "sudo COMMAND [ARGS] (root password required)"); return 0; }
     char path[256];
     const char *name = argv[1];
-    if (strlen(name) + 10 >= sizeof(path)) return -36;
+    if ((unsigned int)strlen(name) + 10 >= (unsigned int)sizeof(path)) return -36;
     if (!strchr(name, '/')) {
         strcpy(path, "/usr/bin/"); strcat(path, name);
         if (fs_size(path) < 0) { strcpy(path, "/bin/"); strcat(path, name); }
@@ -713,13 +744,13 @@ int elf_run_for_linux(const char *path, int argc, const char *const *argv, int c
     memcpy(swap, (void *)APP_LOAD_MIN, ARENA);
     char *text = (char *)swap + ARENA;
     if (capture) console_capture(text, CAPTURE);
-    unsigned int saved = saved_kernel_stack, flags;
+    unsigned long saved = saved_kernel_stack, flags;
     for_linux = 1; linux_piped = capture; linux_sockets = net_in_use();
-    __asm__ volatile("pushfl; popl %0; sti" : "=r"(flags) : : "memory");   /* the keyboard and the timer */
+    SAVE_FLAGS_STI(flags);   /* the keyboard and the timer */
     const char *base = path;
     for (const char *q = path; *q; q++) if (*q == '/') base = q + 1;
     int result = !strcmp(base, "sudo") ? run_sudo(argc, argv, status) : run_once(path, argc, argv, status);
-    __asm__ volatile("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
+    RESTORE_FLAGS(flags);
     for_linux = 0;
     saved_kernel_stack = saved;
     if (capture) { *length = console_captured(); console_capture(0, 0); }

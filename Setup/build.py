@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build one installation LiveCD for Legacy BIOS and x64 UEFI (no loop devices)."""
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -9,6 +10,11 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+# BARNIX_KERNELS=64: the 64-bit kernels (make setup64); inside the images they keep the names kernel.elf and kernel-efi.elf
+KERNELS64 = os.environ.get('BARNIX_KERNELS') == '64'
+SETUP_KERNEL_FILES = ('kernel64.elf', 'kernel64-efi.elf') if KERNELS64 else ('kernel.elf', 'kernel-efi.elf')
+ROOT_KERNEL_FILES = ('kernel64-main.elf', 'kernel64-main-efi.elf') if KERNELS64 else ('kernel.elf', 'kernel-efi.elf')
+IMAGE_KERNEL_NAMES = ('kernel.elf', 'kernel-efi.elf')
 SETUP = ROOT / 'Setup'
 BUILD = SETUP / 'build'
 PARTITION_LBA = 2048
@@ -65,22 +71,25 @@ def boot_prefix(directory):
     return prefix
 
 
-def efi_partition(directory):
+def efi_partition(directory, scheme):
     """FAT32 ESP with the standard removable-media fallback boot path."""
-    config = directory / 'efi-early.cfg'
+    if scheme not in ('msdos', 'gpt'):
+        raise ValueError(scheme)
+    config = directory / f'efi-{scheme}-early.cfg'
     config.write_text("regexp --set=1:bootdisk '^\\(([^,]+),' \"$cmdpath\"\n"
-                      'set root=($bootdisk,msdos2)\n'
-                      'set prefix=($bootdisk,msdos2)/boot/grub\n'
+                      f'set root=($bootdisk,{scheme}2)\n'
+                      f'set prefix=($bootdisk,{scheme}2)/boot/grub\n'
                       'configfile $prefix/grub.cfg\n')
-    executable = directory / 'BOOTX64.EFI'
+    executable = directory / f'BOOTX64-{scheme}.EFI'
     run('grub-mkimage', '-O', 'x86_64-efi', '--compression=none', '-o', executable,
-        '-p', '/EFI/BOOT', '-c', config, 'part_msdos', 'fat', 'ext2',
+        '-p', '/EFI/BOOT', '-c', config, 'part_msdos', 'part_gpt', 'fat', 'ext2',
         'normal', 'configfile', 'regexp', 'multiboot', 'probe', 'test', 'efi_gop',
         'video', 'video_bochs', 'video_cirrus', 'echo', 'reboot')
-    if b'msdos2' not in executable.read_bytes():
+    if (scheme + '2').encode() not in executable.read_bytes():
         raise ValueError('EFI image must expose the partition slot')
-    shutil.copyfile(executable, BUILD / 'BOOTX64.EFI')
-    image = directory / 'esp.img'
+    if scheme == 'msdos':
+        shutil.copyfile(executable, BUILD / 'BOOTX64.EFI')
+    image = directory / f'esp-{scheme}.img'
     with image.open('wb') as stream:
         stream.truncate(64 * 1024 * 1024)
     run('mkfs.fat', '-F', '32', '-h', '2048', '-n', 'BARNIX_EFI', image)
@@ -98,7 +107,7 @@ def efi_partition(directory):
     end = (data_sector + (last_cluster - 1) * data[13]) * 512
     if end > len(data):
         raise ValueError('Invalid FAT32 allocation map')
-    (BUILD / 'efi-esp.bin').write_bytes(data[:end])
+    (BUILD / ('efi-esp-gpt.bin' if scheme == 'gpt' else 'efi-esp.bin')).write_bytes(data[:end])
 
 
 def main():
@@ -127,14 +136,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix='images-', dir=BUILD) as temporary:
         temp = Path(temporary)
         prefix = boot_prefix(temp)
-        efi_partition(temp)
+        efi_partition(temp, 'msdos')
+        efi_partition(temp, 'gpt')
         for profile in profiles[:1]:
             fs = temp / (profile['id'] + '.ext2')
             with fs.open('wb') as stream:
                 stream.truncate(FS_SECTORS * 512)
             run('mke2fs', '-q', '-t', 'ext2', '-F', '-b', '1024', '-I', '128',
                 '-N', '256', '-O', 'none,filetype', fs)
-            install(fs, selected[profile['id']])
+            install(fs, selected[profile['id']], packs=False)  # the 6 MiB template has no room for game asset packs
             install_nova(fs, ROOT / 'tools/nova/build/examples')
             install_firmware(fs, only=('rtw8821c_fw.bin',))
             debug(fs, 'mkdir /boot')
@@ -142,6 +152,7 @@ def main():
             # BIOS GRUB (MBR) and UEFI GRUB (ESP) both read this file.
             grub_config = temp / 'grub.cfg'
             grub_config.write_text('set timeout=0\nset default=0\n'
+
                                    'if [ "$grub_platform" = "efi" ]; then\n'
                                    '  insmod efi_gop\n  set gfxpayload=800x600x32,auto\n'
                                    '  set barnix_kernel=/boot/kernel-efi.elf\n'
@@ -149,10 +160,19 @@ def main():
                                    'menuentry "Barnix" {\n'
                                    '  probe --set=boot_uuid --fs-uuid ($root)\n'
                                    '  multiboot ($root)$barnix_kernel root_uuid=$boot_uuid\n'
-                                   '  boot\n}\n')
+                                   '  boot\n}\n'
+                                   '# brm keeps the kernel it replaced: then GRUB waits two seconds (Esc shows the menu)\n'
+                                   'if [ "$grub_platform" = "efi" ]; then set old_kernel=/boot/kernel-efi.old.elf\n'
+                                   'else set old_kernel=/boot/kernel.old.elf; fi\n'
+                                   'if [ -f ($root)$old_kernel ]; then\n'
+                                   'set timeout_style=hidden\nset timeout=2\n'
+                                   'menuentry "Barnix (previous kernel)" {\n'
+                                   '  probe --set=boot_uuid --fs-uuid ($root)\n'
+                                   '  multiboot ($root)$old_kernel root_uuid=$boot_uuid\n'
+                                   '  boot\n}\nfi\n')
             debug(fs, f'write "{grub_config}" /boot/grub/grub.cfg')
-            for kernel in ('kernel.elf', 'kernel-efi.elf'):
-                debug(fs, f'write "{ROOT / kernel}" /boot/{kernel}')
+            for source, kernel in zip(ROOT_KERNEL_FILES, IMAGE_KERNEL_NAMES):
+                debug(fs, f'write "{ROOT / source}" /boot/{kernel}')
             for name, content in [('hostname', 'barnix\n'), ('install.cfg',
                                   'PROFILE=' + profile['id'] + '\n')]:
                 source = temp / name
@@ -164,18 +184,18 @@ def main():
             image.replace(BUILD / image.name)
         staging = temp / 'iso'
         write_iso(staging, profiles, [], 'Barnix Setup')
-        print('Built barnix-setup.iso')
+        print('Built', 'barnix64-setup.iso' if KERNELS64 else 'barnix-setup.iso')
     # The separate Legacy and UEFI installers of earlier builds.
     for name in ('barnix-legacy-setup.iso', 'barnix-efi-setup.iso', 'Setup/barnix-setup.iso'):
         (ROOT / name).unlink(missing_ok=True)
 
 
-def write_iso(staging, profiles, extra, title, live=ROOT / 'live-ext2.img', name='barnix-setup.iso'):
+def write_iso(staging, profiles, extra, title, live=ROOT / 'live-ext2.img', name='barnix64-setup.iso' if KERNELS64 else 'barnix-setup.iso'):
     """One LiveCD for both firmwares: GRUB picks the installer kernel by platform."""
     boot = staging / 'boot'
     (boot / 'grub').mkdir(parents=True)
-    shutil.copyfile(SETUP / 'kernel.elf', boot / 'kernel.elf')
-    shutil.copyfile(SETUP / 'kernel-efi.elf', boot / 'kernel-efi.elf')
+    for source, kernel in zip(SETUP_KERNEL_FILES, IMAGE_KERNEL_NAMES):
+        shutil.copyfile(SETUP / source, boot / kernel)
     shutil.copyfile(live, boot / 'live-ext2.img')
     for profile in profiles[:1]:
         source = BUILD / (profile['id'] + '.img')
@@ -184,8 +204,9 @@ def write_iso(staging, profiles, extra, title, live=ROOT / 'live-ext2.img', name
         shutil.copyfile(source, boot / (profile['id'] + '.img'))
     shutil.copyfile(BUILD / 'packages/sha256sums', boot / 'packages.sha256')
     shutil.copyfile(BUILD / 'efi-esp.bin', boot / 'efi-esp.bin')
+    shutil.copyfile(BUILD / 'efi-esp-gpt.bin', boot / 'efi-esp-gpt.bin')
     modules = ('    module /boot/minimal.img minimal\n    module /boot/packages.sha256 checksums\n'
-               '    module /boot/efi-esp.bin esp\n')
+               '    module /boot/efi-esp.bin esp\n    module /boot/efi-esp-gpt.bin esp-gpt\n')
     for path, module in extra:
         shutil.copyfile(path, boot / path.name)
         modules += f'    module /boot/{path.name} {module}\n'

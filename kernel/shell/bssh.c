@@ -32,6 +32,16 @@ static void secret_input(char *out, int capacity, const char *prompt) {
 }
 static void do_login(void) {
     char user[MAX_USERNAME],password[MAX_PASSWORD],confirm[MAX_PASSWORD];
+    if(disk_selection().id==DISK_RAM) {
+        /* The live CD keeps everything in RAM: no accounts to ask for, the session is root. */
+        if(fs_size("/etc/userpasswd.cfg")<0) { account_create("root","barnix"); account_create("live","barnix"); fs_sync(); }
+        if(!switch_user("root","barnix")) {
+            input_history_clear();clear();settings_load();
+            print(GREEN,tr("Welcome, "));println(GREEN,get_current_user());
+            system_sound(SYSTEM_SOUND_START);
+            return;
+        }
+    }
     if(fs_size("/etc/userpasswd.cfg")<0) {
         println(YELLOW,tr("First start: create root and your personal account."));
         do {

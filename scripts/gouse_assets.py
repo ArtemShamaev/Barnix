@@ -462,6 +462,43 @@ def _():
             ('line', 22, 24, 26, 24, 1, 0xffffff)]
 
 
+@icon('breachline')
+def _():
+    return [('rrect', 2, 2, 30, 30, 6, 0x173d59),
+            ('ellipse', 17, 17, 9, 9, 0x2a3a4e),
+            ('ellipse', 17, 17, 6, 6, 0x173d59),
+            ('line', 17, 5, 17, 12, 1.6, 0xff8678),
+            ('line', 17, 22, 17, 29, 1.6, 0xff8678),
+            ('line', 5, 17, 12, 17, 1.6, 0xff8678),
+            ('line', 22, 17, 29, 17, 1.6, 0xff8678),
+            ('ellipse', 17, 17, 1.6, 1.6, 0xffc568)]
+
+
+@icon('skyforge')
+def _():
+    return [('rrect', 2, 2, 30, 30, 6, 0x173d59),
+            ('ellipse', 24, 8, 4, 4, 0xffc568),
+            ('poly', [(4, 22), (16, 18), (30, 8), (28, 14), (20, 20), (14, 28), (11, 26), (13, 22)], 0xf2f2f6),
+            ('poly', [(4, 22), (9, 21), (8, 24)], 0xff8678),
+            ('poly', [(2, 30), (10, 26), (18, 30)], 0x5bd59a)]
+
+
+@icon('drivers')
+def _():
+    return [('rrect', 2, 2, 30, 30, 6, 0x173d59),
+            ('rect', 7, 9, 27, 25, 0x3f5068),
+            ('rect', 9, 11, 25, 23, 0x5bd59a),
+            ('rect', 12, 4, 14, 9, 0xffc568), ('rect', 17, 4, 19, 9, 0xffc568), ('rect', 22, 4, 24, 9, 0xffc568),
+            ('rect', 12, 25, 14, 30, 0xffc568), ('rect', 17, 25, 19, 30, 0xffc568), ('rect', 22, 25, 24, 30, 0xffc568)]
+
+
+@icon('claude')
+def _():
+    return [('rrect', 2, 2, 30, 30, 6, 0xd97757),
+            ('line', 17, 6, 17, 28, 2.2, 0xffffff), ('line', 6, 17, 28, 17, 2.2, 0xffffff),
+            ('line', 9, 9, 25, 25, 2.2, 0xffffff), ('line', 25, 9, 9, 25, 2.2, 0xffffff)]
+
+
 def write_png(path, width, height, pixels):
     raw = b''.join(b'\0' + b''.join(struct.pack('>I', ((p & 0xffffff) << 8) | (p >> 24)) for p in pixels[y * width:(y + 1) * width])
                    for y in range(height))

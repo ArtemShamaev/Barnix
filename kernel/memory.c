@@ -6,7 +6,11 @@
 #include "barnix.h"
 
 #define MEMORY_FLOOR 0x02000000U
+#ifdef BARNIX_X86_64
+#define MEMORY_CAP 0xc0000000U   /* programs address 32 bits; stay clear of the PCI hole and of 32-bit overflow near 4 GiB */
+#else
 #define MEMORY_CAP 0x80000000U
+#endif
 #define RESERVED_MAX 72
 
 static unsigned int region_base, region_end, kernel_top;

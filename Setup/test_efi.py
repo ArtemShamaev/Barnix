@@ -6,7 +6,7 @@ import struct
 import subprocess
 import tempfile
 from PIL import Image
-from test_setup import Guest, debug, ROOT
+from test_setup import Guest, debug, ROOT, X64
 
 
 def extract(source, destination, offset, size):
@@ -29,7 +29,7 @@ def digest(path):
 
 
 # One installer for both firmwares.
-report = subprocess.run(['xorriso', '-indev', str(ROOT / 'barnix-setup.iso'),
+report = subprocess.run(['xorriso', '-indev', str(ROOT / ('barnix64-setup.iso' if X64 else 'barnix-setup.iso')),
                          '-report_el_torito', 'plain'], check=True, capture_output=True, text=True)
 entries = [line for line in (report.stdout + report.stderr).splitlines() if line.startswith('El Torito boot img')]
 assert len(entries) == 2 and 'BIOS' in entries[0] and 'UEFI' in entries[1], entries

@@ -15,6 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from qemu_host import performance_options
 
+# SETUP64=1: the 64-bit installer (make setup64 -> barnix64-setup.iso) and the 64-bit installed kernels
+X64 = os.environ.get('SETUP64') == '1'
+
 
 class Guest:
     def __init__(self, directory, disks, setup=True, transport=None, efi=False, usb_mouse=False, gcc=False):
@@ -22,11 +25,11 @@ class Guest:
         self.efi = efi
         if transport is None:
             transport = 'virtio' if gcc else 'ide'
-        kernel = ROOT / ('Setup/kernel-efi.elf' if setup else 'kernel-efi.elf')
+        kernel = ROOT / (('Setup/kernel64-efi.elf' if X64 else 'Setup/kernel-efi.elf') if setup else ('kernel64-main-efi.elf' if X64 else 'kernel-efi.elf'))
         if efi:
             symbols = subprocess.check_output(['nm', str(kernel)], text=True).splitlines()
             self.text_address = next(int(line.split()[0], 16) for line in symbols if line.endswith(' console_text'))
-        args = ['qemu-system-x86_64' if efi else 'qemu-system-i386', '-m', '4096M' if gcc else '512M', '-display', 'none', '-serial', 'none',
+        args = ['qemu-system-x86_64' if efi or X64 else 'qemu-system-i386', '-m', '4096M' if gcc else '512M', '-display', 'none', '-serial', 'none',
                 '-monitor', 'stdio', '-no-reboot', '-netdev', 'user,id=net0', '-device', 'e1000,netdev=net0']
         args += performance_options()
         if efi:
@@ -35,7 +38,7 @@ class Guest:
             args += ['-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd',
                      '-drive', f'if=pflash,format=raw,file={variables}']
         if setup:
-            iso = ROOT / ('barnix-setup-gcc.iso' if gcc else 'barnix-setup.iso')
+            iso = ROOT / ('barnix-setup-gcc.iso' if gcc else 'barnix64-setup.iso' if X64 else 'barnix-setup.iso')
             args += ['-boot', 'd', '-drive', f'file={iso},format=raw,media=cdrom,if=ide,index=3']
         if transport == 'usb':
             args += ['-device', 'qemu-xhci,id=setupusb']
@@ -120,7 +123,14 @@ class Guest:
 
     def login_root(self, russian=False):
         login,password=('Пользователь:','Пароль:') if russian else ('Login:','Password:')
-        text=self.expect(login) if 'First start:' not in self.screen() else self.screen()
+        deadline=time.monotonic()+30   # the LiveCD shell is already root ("Welcome, root"); an installed system asks
+        while time.monotonic()<deadline:
+            text=self.screen()
+            if login in text or 'First start:' in text or 'Welcome, root' in text: break
+            time.sleep(.2)
+        if 'Welcome, root' in text and login not in text and 'First start:' not in text:
+            self.expect('bssh>');self.type('cd /');self.key('ret');time.sleep(.2)
+            return
         if 'First start:' in text:
             for value in ('rootpw','rootpw','alice','alicepw','alicepw'):
                 self.type(value);self.key('ret');time.sleep(.4)

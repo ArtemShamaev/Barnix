@@ -8,6 +8,9 @@ void fault_init(void);
  * stack. Returns the previous CR0 for fault_guard_leave (nested programs). */
 uint32_t fault_guard_enter(uint32_t image_end);
 void fault_guard_leave(uint32_t previous_cr0);
+/* run(): the guard is lifted while the caller's arena is swapped, then put back. */
+uint32_t fault_guard_suspend(void);
+void fault_guard_resume(uint32_t previous);
 /* Reload the gates (after a Linux program used its own table). */
 void fault_load(void);
 /* Another ring-0 interrupt gate in the kernel's table (the timer, irq.c). */

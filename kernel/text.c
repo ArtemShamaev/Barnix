@@ -41,5 +41,10 @@ unsigned char text_glyph(unsigned int c)
     if (c == 0x401) return 0xf0;
     if (c == 0x451) return 0xf1;
     if (c == 0x2116) return 0xf2;
+    if (c == 0x2013 || c == 0x2014 || c == 0x2212) return '-';
+    if (c == 0x2018 || c == 0x2019) return '\'';
+    if (c == 0x201c || c == 0x201d || c == 0xab || c == 0xbb) return '"';
+    if (c == 0x2026) return '.';
+    if (c == 0xa0) return ' ';
     return '?';
 }

@@ -16,7 +16,7 @@ installed kernel is not updated merely by rebuilding the ISO.
 The storage class supports LUN 0, 512-byte logical sectors, READ CAPACITY(10),
 READ(10), WRITE(10), REQUEST SENSE and SYNCHRONIZE CACHE. USB disks appear in
 `devices` independently of their filesystem. Mounting still requires Barnix's
-ext2 profile. FAT/exFAT/NTFS and UAS-only devices are not supported.
+ext2/ext4 or FAT32 profile. exFAT/NTFS and UAS-only devices are not supported.
 
 HID report descriptors provide signed/packed axes, report IDs, up to five
 buttons, wheel, horizontal pan and absolute coordinates. Boot mice fall back to
@@ -65,8 +65,8 @@ Run `devices` with the current build. It prints controller counts and raw disk
 names. A detected but uninitialized controller is different from a listed disk
 whose filesystem cannot be mounted. Connected legacy ports with unsupported or
 failed enumeration are also reported. `devices lsblk` reports the recognized
-filesystem; a FAT/exFAT flash drive can appear as a raw disk without being
-mountable as ext2. The diagnostic output never formats a disk.
+filesystem; an exFAT/NTFS flash drive can appear as a raw disk without being
+mountable (FAT32 and ext2/ext4 mount). The diagnostic output never formats a disk.
 
 ## Verification
 

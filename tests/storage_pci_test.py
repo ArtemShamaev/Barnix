@@ -47,8 +47,8 @@ with tempfile.TemporaryDirectory(prefix='barnix-storage-pci-') as temporary:
                      ('write probe ' + name, 'program exited: 0'),
                      ('cat probe', name), ('mount ram0 /', 'mounted ram0 on /')]
     commands += [('mkdir data', 'program exited: 0'),
-                 ('format virtio2', 'formatted: empty ext2 filesystem'),
-                 ('mount virtio2 /data', 'on /data (ext2)'),
+                 ('format virtio2', 'formatted: empty ext4 filesystem'),
+                 ('mount virtio2 /data', 'on /data (ext4)'),
                  ('write /data/probe large', 'program exited: 0'),
                  ('cat /data/probe', 'large'),
                  ('devices lsblk', '8388608'),

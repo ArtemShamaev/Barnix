@@ -18,7 +18,9 @@ applications = [name.resolve() for name in args.applications]
 with tempfile.TemporaryDirectory(prefix='barnix-image-', dir=output.parent) as temporary:
     image = pathlib.Path(temporary) / 'live.img'
     with image.open('wb') as stream:
-        stream.truncate((384 if args.gcc_build else 16) * 1024 * 1024)
+        packs = sum(f.stat().st_size for f in (pathlib.Path(__file__).resolve().parent.parent / 'build').glob('*.bpk')) if (pathlib.Path(__file__).resolve().parent.parent / 'build').is_dir() else 0
+        exported = sum(a.stat().st_size for a in applications if a.name in ('vexillum', 'bsracing'))   # bgodot games carry their data inside
+        stream.truncate((384 if args.gcc_build else 16 + (packs + exported + (6 << 20)) // (1 << 20)) * 1024 * 1024)   # game asset packs (tools/pack_*.py) ride along
     subprocess.run(['mke2fs', '-q', '-t', 'ext2', '-F', '-b', '1024', '-I', '128',
                     '-N', '8192' if args.gcc_build else '256',
                     '-O', 'none,filetype', str(image)], check=True)

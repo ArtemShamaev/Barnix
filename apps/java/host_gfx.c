@@ -10,6 +10,7 @@
 #include <barnix_opengl.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -19,6 +20,9 @@ static int frames, display_w = 854, display_h = 480;
 static int mouse_x, mouse_y, press_button, release_button;
 static int pending_key = -1, release_key = -1, held_key = -1, held_until;
 static unsigned int fps_start;
+extern int bxgl_host_noraster;
+__attribute__((constructor)) static void noraster_init(void) { bxgl_host_noraster = getenv("BXGL_NORASTER") != 0; }
+extern unsigned long bxgl_stat_tris, bxgl_stat_spans, bxgl_stat_pixels;
 unsigned int bgx_millis(void);
 
 /* Applies the script steps for the frame just presented. */
@@ -76,6 +80,12 @@ int bgx_present(const BgxCanvas *c)
             while (m) line[n++] = d[--m];
             line[n++] = '\n';
             if (write(2, line, (size_t)n) < 0) {}
+            if (getenv("BJVM_GLSTATS")) {
+                char st[160];
+                int k = snprintf(st, sizeof(st), "  gl: %lu tris %lu spans %lu pixels per 5 s\n", bxgl_stat_tris, bxgl_stat_spans, bxgl_stat_pixels);
+                if (write(2, st, (size_t)k) < 0) {}
+                bxgl_stat_tris = bxgl_stat_spans = bxgl_stat_pixels = 0;
+            }
             fps_start = now;
         }
     }
@@ -127,10 +137,50 @@ unsigned int bgx_millis(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (unsigned int)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
-unsigned int bgx_cpus(void) { return 1; }
+/* BJVM_THREADS=n runs the rasterizer bands on n threads, like the cores of a real machine. */
+#include <pthread.h>
+#include <sched.h>
+typedef struct { void (*job)(void *, unsigned int); void *arg; unsigned int count; volatile unsigned int next, done; volatile int generation; } Pool;
+static Pool pool;
+static int pool_threads;
+static void pool_run(void)
+{
+    for (;;) {
+        unsigned int i = __sync_fetch_and_add(&pool.next, 1);
+        if (i >= pool.count) return;
+        pool.job(pool.arg, i);
+        __sync_fetch_and_add(&pool.done, 1);
+    }
+}
+static void *pool_worker(void *unused)
+{
+    int seen = 0;
+    (void)unused;
+    for (;;) {
+        while (pool.generation == seen) sched_yield();
+        seen = pool.generation;
+        pool_run();
+    }
+    return 0;
+}
+unsigned int bgx_cpus(void)
+{
+    const char *n = getenv("BJVM_THREADS");
+    return n ? (unsigned int)atoi(n) : 1;
+}
 void bgx_parallel(void (*job)(void *argument, unsigned int index), void *argument, unsigned int count)
 {
-    for (unsigned int i = 0; i < count; i++) job(argument, i);
+    int want = (int)bgx_cpus();
+    if (want <= 1) { for (unsigned int i = 0; i < count; i++) job(argument, i); return; }
+    if (!pool_threads) {
+        for (int i = 1; i < want; i++) { pthread_t t; pthread_create(&t, 0, pool_worker, 0); pthread_detach(t); }
+        pool_threads = want;
+    }
+    pool.job = job; pool.arg = argument; pool.count = count; pool.next = 0; pool.done = 0;
+    __sync_synchronize();
+    pool.generation++;
+    pool_run();
+    while (pool.done < count) sched_yield();
 }
 void *plat_gl_memory(uint32_t *bytes)
 {

@@ -395,7 +395,8 @@ and stores their pixels deflated (unpacked with `bnet_inflate` at start-up).
     `auto-fill`, `minmax()`, spans), `position` relative/absolute/fixed,
     `overflow` clipping, `opacity`, `visibility`, `border-radius`, linear
     gradients, borders of every style.
-  - Pictures: PNG (all types, interlaced, `data:` URLs); other formats show
+  - Pictures: PNG (all types, interlaced, `data:` URLs) and JPEG (baseline and progressive, any sampling,
+    `make test-web-jpeg`); other formats show
     their `alt` text.
   - Forms: text, password, checkbox, radio, select, textarea and buttons;
     GET and POST submission.
@@ -413,7 +414,7 @@ and stores their pixels deflated (unpacked with `bnet_inflate` at start-up).
     (`tests/web_render.c`) with AddressSanitizer against the test pages in
     `tests/web/`, URL cases and mangled pages; `make test-gouse-web` drives
     the browser in QEMU.
-  - Not supported yet: JPEG/GIF/SVG/WebP, web fonts, `:hover`,
+  - Not supported yet: GIF/SVG/WebP, video and audio, web fonts, `:hover`,
     transforms and animations, cookies.
 - The engine and the browser are built with `-Os`, so Happy Gouse (about
   585 KiB) stays below the 640 KiB file limit; the make rule checks it.

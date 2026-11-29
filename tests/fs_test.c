@@ -8,6 +8,7 @@ extern int puts(const char *);
 #define CHECK(expr) do { if (!(expr)) { puts("FAILED: " #expr); abort(); } } while (0)
 
 static DiskSelection mock_selection = {DISK_RAM, 0, 4096, 0};
+static unsigned int mock_disk_sectors = 4096;   /* what disk_select reports */
 static unsigned char test_disks[3][4096][DISK_SECTOR_SIZE];
 #define test_disk test_disks[mock_selection.id == DISK_RAM ? 0 : mock_selection.id - 3]
 static char output[4096];
@@ -80,7 +81,7 @@ int disk_select(const char *name)
 {
     int id = !strcmp(name, "ram0") ? DISK_RAM : !strcmp(name, "disk2") ? 4 : !strcmp(name, "disk3") ? 5 : 0;
     if (!id) return -1;
-    mock_selection = (DiskSelection){id, 0, 4096, 0}; return 0;
+    mock_selection = (DiskSelection){id, 0, mock_disk_sectors, 0}; return 0;
 }
 int disk_select_raw(const char *name) { return disk_select(name); }
 const char *disk_name(void) { return "ram0"; }
@@ -127,7 +128,9 @@ void print_int(int color, int n)
 }
 static void expect_cat(const char *name, const char *expected)
 {
-    output[0] = 0; fs_cat(name); CHECK(strcmp(output, expected) == 0);
+    output[0] = 0; fs_cat(name);
+    if (strcmp(output, expected)) { puts("expected:"); puts(expected); puts("got:"); puts(output); }
+    CHECK(strcmp(output, expected) == 0);
 }
 extern void *fopen(const char *, const char *);
 extern size_t fread(void *, size_t, size_t, void *);
@@ -365,7 +368,7 @@ int main(int argc, char **argv)
     writes = write_calls;
     unsigned int revision = get32(test_disk[2] + 76);
     put32(test_disk[2] + 76, 1);
-    put32(test_disk[2] + 96, 0x40); /* extents, not supported */
+    put32(test_disk[2] + 96, 0x4); /* needs_recovery (journal replay), not supported */
     CHECK(fs_init() == -1);
     put32(test_disk[2] + 76, revision);
     put32(test_disk[2] + 96, filetype ? 2 : 0);

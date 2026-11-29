@@ -116,7 +116,7 @@ void web_load_resources(WDoc *d, int images)
                     else if (w_starts_ci(url, "data:")) {
                         int length;
                         char *data = data_url(url, &length);
-                        if (data) n->image = web_png((const unsigned char *)data, length);
+                        if (data) n->image = web_image((const unsigned char *)data, length);
                     } else if (!w_find_ci(url, ".svg") && !w_find_ci(url, ".gif") && !w_find_ci(url, ".webp") && !w_find_ci(url, ".jpg") && !w_find_ci(url, ".jpeg")) {
                         char text[96] = "Loading image ";
                         char number[12];
@@ -129,7 +129,7 @@ void web_load_resources(WDoc *d, int images)
                         if (!web_fetch(url, &r, WEB_RESOURCE_MAX, 0, 0) && r.data) {
                             total += r.length;
                             /* decode, then keep only the pixels */
-                            WImage *image = web_png((const unsigned char *)r.data, r.length);
+                            WImage *image = web_image((const unsigned char *)r.data, r.length);
                             if (image) {
                                 unsigned int bytes = (unsigned)image->width * (unsigned)image->height * 4;
                                 int iw = image->width, ih = image->height;

@@ -1,4 +1,5 @@
 #include "barnix.h"
+#include "restart.h"
 #include "keyboard.h"
 #include "lang.h"
 #include "text.h"
@@ -63,8 +64,25 @@ void set_cursor(int x, int y) {
     );
 }
 
+#ifdef BARNIX_X86_64
+/* The 64-bit kernel also writes the console to the debug port (QEMU -debugcon) and COM1:
+ * UEFI machines have no text memory to read in a test, and a serial cable shows boot problems. */
+static void console_mirror(unsigned char c)
+{
+    __asm__ volatile("outb %0, %1" :: "a"(c), "Nd"((unsigned short)0xe9));
+    for (int i = 0; i < 1000; i++) {
+        unsigned char status;
+        __asm__ volatile("inb %1, %0" : "=a"(status) : "Nd"((unsigned short)0x3fd));
+        if (status & 0x20) break;
+    }
+    __asm__ volatile("outb %0, %1" :: "a"(c), "Nd"((unsigned short)0x3f8));
+}
+#endif
 /* Вывод символа */
 static void putchar(unsigned char c, int color) {
+#ifdef BARNIX_X86_64
+    console_mirror(c);
+#endif
     if (cursor_x >= VGA_WIDTH && c != '\n' && c != '\r') {   /* left past the edge by a Linux program */
         cursor_x = 0;
         if (++cursor_y >= VGA_HEIGHT) {
@@ -1070,6 +1088,8 @@ void panic(const char *msg)
 
     println(WHITE,
     "System halted.");
+    println(WHITE, tr("Press any key to restart."));
+    panic_restart_on_key();
 
     while (1)
     {

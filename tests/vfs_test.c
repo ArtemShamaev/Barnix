@@ -30,13 +30,13 @@ int main(int argc, char **argv)
     CHECK(fs_format("ram0") == -1);
     CHECK(fs_format("disk2") == 0);
     CHECK(fs_format("disk3") == 0);
-    check_listing("disk2   disk 2048      ext2    22        2026      -\n");
+    check_listing("disk2   disk 2048      ext4    22        2026      -\n");
     /* Invalid free counts must not wrap, and unsupported filesystems must
      * not be mistaken for ext2 just because they share its magic. */
     put32(test_disks[1][2] + 12, 2049);
-    check_listing("disk2   disk 2048      ext2    -         -         -\n");
+    check_listing("disk2   disk 2048      ext4    -         -         -\n");
     put32(test_disks[1][2] + 12, 2026);
-    put32(test_disks[1][2] + 76, 1); put32(test_disks[1][2] + 96, 0x40);
+    put32(test_disks[1][2] + 76, 1); put32(test_disks[1][2] + 96, 0x80);
     check_listing("disk2   disk 2048      -       -         -         -\n");
     put32(test_disks[1][2] + 76, 1); put32(test_disks[1][2] + 96, 2);
     CHECK(fs_mkdir("one") == 0); CHECK(fs_mkdir("two") == 0);
@@ -46,8 +46,8 @@ int main(int argc, char **argv)
     CHECK(fs_write("/one/file", "first", 5) == 0);
     CHECK(fs_write("/two/file", "second", 6) == 0);
     CHECK(fs_write("/rootfile", "root", 4) == 0);
-    check_listing("disk2   disk 2048      ext2    23        2025      /one\n");
-    CHECK(has_output("disk3   disk 2048      ext2    23        2025      /two\n"));
+    check_listing("disk2   disk 2048      ext4    23        2025      /one\n");
+    CHECK(has_output("disk3   disk 2048      ext4    23        2025      /two\n"));
     expect_cat("/one/file", "first\n"); expect_cat("/two/file", "second\n");
     CHECK(fs_cd("/one") == 0);
     CHECK(fs_size("../two/file") == 6);
@@ -62,7 +62,7 @@ int main(int argc, char **argv)
     CHECK(fs_size("/one/file") == 6);
     CHECK(fs_unmount_path("/one") == 0);
     CHECK(fs_size("/one/file") == -1);
-    check_listing("disk2   disk 2048      ext2    23        2025      -\n");
+    check_listing("disk2   disk 2048      ext4    23        2025      -\n");
     CHECK(fs_mount("disk2", "/one") == 0);
     expect_cat("/one/file", "first!\n");
     CHECK(fs_mkdir("/one/nested") == 0);

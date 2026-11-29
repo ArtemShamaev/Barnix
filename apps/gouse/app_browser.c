@@ -545,7 +545,7 @@ static void load(GWindow *w, const char *url, const char *post)
     s->doc = job.doc;
     if (image_page) {
         for (WNode *n = s->doc->body ? s->doc->body->first : 0; n; n = n->next)
-            if (n->tag == T_IMG) { n->image = web_png((const unsigned char *)r.data, r.length); if (!n->image) { s->doc = 0; } break; }
+            if (n->tag == T_IMG) { n->image = web_image((const unsigned char *)r.data, r.length); if (!n->image) { s->doc = 0; } break; }
         if (s->doc) { s->doc->mark = web_mark(); }
     }
     if (!s->doc) { loading_window = 0; s->loading = 0; w->busy = 0; bnet_set_idle(0); bnet_close_idle(); return; }

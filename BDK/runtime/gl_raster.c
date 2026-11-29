@@ -5,6 +5,16 @@
  * Vertices snap to 1/16 pixel and edge functions are evaluated exactly in
  * double precision: shared edges never crack or draw twice. */
 GlFrame gl_frame;
+unsigned int gl_raster_generation;
+static const GlRaster *cached_state;
+static unsigned int cached_generation, cached_index;
+#ifdef BXGL_HOST
+unsigned long bxgl_stat_tris, bxgl_stat_spans, bxgl_stat_pixels;
+int bxgl_host_noraster;   /* host profiling: skip the rasterizer */
+#define STAT(x, n) ((x) += (n))
+#else
+#define STAT(x, n) ((void)0)
+#endif
 
 #define BAND 16
 
@@ -28,11 +38,17 @@ static int same_state(const GlRaster *a, const GlRaster *b)
 static unsigned int state_index(const GlRaster *state)
 {
     GlFrame *f = &gl_frame;
-    if (f->state_count && same_state(&f->states[f->state_count - 1], state)) return f->state_count - 1;
+    /* Triangles of one primitive share one unchanged state object. */
+    if (f->state_count && state == cached_state && gl_raster_generation == cached_generation && cached_index + 1 == f->state_count) return cached_index;
+    if (f->state_count && same_state(&f->states[f->state_count - 1], state)) {
+        cached_state = state; cached_generation = gl_raster_generation; cached_index = f->state_count - 1;
+        return cached_index;
+    }
     if (f->state_count == f->state_cap) gl_raster_flush();
     unsigned char *out = (unsigned char *)&f->states[f->state_count];
     const unsigned char *in = (const unsigned char *)state;
     for (unsigned int i = 0; i < sizeof(GlRaster); i++) out[i] = in[i];
+    cached_state = state; cached_generation = gl_raster_generation; cached_index = f->state_count;
     return f->state_count++;
 }
 
@@ -63,6 +79,7 @@ void gl_raster_triangle(const GlScreenVertex *a, const GlScreenVertex *b, const 
     if (maxy > rs->y1 - 1) maxy = rs->y1 - 1;
     if (minx > maxx || miny > maxy) return;
 
+    STAT(bxgl_stat_tris, 1);
     if (f->tri_count == f->tri_cap) gl_raster_flush();
     unsigned int state = state_index(rs);
     GlTri *t = &f->tris[f->tri_count++];
@@ -73,6 +90,7 @@ void gl_raster_triangle(const GlScreenVertex *a, const GlScreenVertex *b, const 
         t->ea[k] = ys[k] - ys[j];
         t->eb[k] = xs[j] - xs[k];
         t->ec[k] = xs[k] * ys[j] - xs[j] * ys[k];
+        t->ia[k] = t->ea[k] == 0 ? 0 : 1.0 / t->ea[k];
         if (t->ea[k] > 0 || (t->ea[k] == 0 && t->eb[k] > 0)) t->tie |= (unsigned char)(1U << k);
     }
     t->minx = (short)minx; t->maxx = (short)maxx; t->miny = (short)miny; t->maxy = (short)maxy;
@@ -242,7 +260,7 @@ static int blend_channel(int eq, int s, int d, int fs, int fd)
     }
 }
 
-static void span(const GlTri *t, const GlRaster *rs, int y, int xl, int xr)
+static void span_generic(const GlTri *t, const GlRaster *rs, int y, int xl, int xr)
 {
     GlFrame *f = &gl_frame;
     float fx = xl + 0.5f - t->x0, fy = y + 0.5f - t->y0, v[PLANES], dv[PLANES];
@@ -290,6 +308,108 @@ static void span(const GlTri *t, const GlRaster *rs, int y, int xl, int xr)
         f->query_counts[(unsigned int)(y / BAND) * f->state_cap + t->state] += passed;
 }
 
+
+/* Fast spans: the common state (one nearest-filtered MODULATE texture or none,
+ * LEQUAL/LESS depth test, source-alpha blending) is compiled once per
+ * combination of fog, alpha test and blending, so the per-pixel loop has no
+ * state switches. Results are identical to span_generic. */
+static inline __attribute__((always_inline)) void span_t(const GlTri *t, const GlRaster *rs, int y, int xl, int xr, const int tex, const int dt, const int fog_on, const int at, const int bl)
+{
+    GlFrame *f = &gl_frame;
+    float fx = xl + 0.5f - t->x0, fy = y + 0.5f - t->y0, v[PLANES], dv[PLANES];
+    unsigned int flags = rs->flags;
+    int planes = tex ? PS1 : PW;
+    for (int k = 0; k < planes; k++) { v[k] = t->p[k][0] + t->p[k][1] * fx + t->p[k][2] * fy; dv[k] = t->p[k][1]; }
+    unsigned int *cp = f->color + y * f->width, mask = rs->color_mask, passed = 0;
+    float *zp = f->depth + y * f->width;
+    const GlLevel *level = tex ? &rs->unit[0].tex->level[t->level] : 0;
+    const unsigned int *texels = tex ? level->texels : 0;
+    int lw = tex ? level->w : 0, lh = tex ? level->h : 0, wm = tex ? level->wmask : 0, hm = tex ? level->hmask : 0;
+    int wrap_s = rs->unit[0].wrap_s, wrap_t = rs->unit[0].wrap_t;
+    int fr = rs->fog_color[0], fg = rs->fog_color[1], fb = rs->fog_color[2];
+    int alpha_func = rs->alpha_func, alpha_ref = rs->alpha_ref;
+    int write = (flags & RF_DEPTH_WRITE) != 0;
+    float zbase = v[PZ], dz = dv[PZ];
+    /* Only the depth is stepped per pixel; the other planes are evaluated for
+     * pixels that pass the depth test, so hidden pixels cost almost nothing. */
+    for (int x = xl; x <= xr; x++) {
+        float nf = (float)(x - xl);
+        float z = zbase + dz * nf;
+        if (z < 0) z = 0;
+        if (z > 1) z = 1;
+        if (dt == 1) { if (!(z <= zp[x])) continue; }
+        else if (dt == 2) { if (!(z < zp[x])) continue; }
+        int s0 = clamp255(gl_iround(v[PR] + dv[PR] * nf)), s1 = clamp255(gl_iround(v[PG] + dv[PG] * nf)), s2 = clamp255(gl_iround(v[PB] + dv[PB] * nf)), s3 = clamp255(gl_iround(v[PA] + dv[PA] * nf));
+        if (tex) {
+            float w = 1.0f / (v[PW] + dv[PW] * nf);
+            int u = wrap(gl_ifloor((v[PS] + dv[PS] * nf) * w * lw), lw, wm, wrap_s);
+            int vv = wrap(gl_ifloor((v[PT] + dv[PT] * nf) * w * lh), lh, hm, wrap_t);
+            unsigned int texel = texels[vv * lw + u];
+            s0 = (s0 * ((int)(texel >> 16 & 255) + 1)) >> 8;
+            s1 = (s1 * ((int)(texel >> 8 & 255) + 1)) >> 8;
+            s2 = (s2 * ((int)(texel & 255) + 1)) >> 8;
+            s3 = (s3 * ((int)(texel >> 24) + 1)) >> 8;
+        }
+        if (fog_on) {
+            int fog = gl_iround((v[PF] + dv[PF] * nf) * 256.0f);
+            fog = fog < 0 ? 0 : fog > 256 ? 256 : fog;
+            s0 = (s0 * fog + fr * (256 - fog)) >> 8;
+            s1 = (s1 * fog + fg * (256 - fog)) >> 8;
+            s2 = (s2 * fog + fb * (256 - fog)) >> 8;
+        }
+        if (at && !alpha_pass(alpha_func, s3, alpha_ref)) continue;
+        passed++;
+        unsigned int out;
+        if (bl) {
+            unsigned int old = cp[x];
+            int fs = s3 + (s3 >> 7), fd = 256 - fs;
+            int o0 = clamp255((s0 * fs + (int)(old >> 16 & 255) * fd) >> 8);
+            int o1 = clamp255((s1 * fs + (int)(old >> 8 & 255) * fd) >> 8);
+            int o2 = clamp255((s2 * fs + (int)(old & 255) * fd) >> 8);
+            out = (unsigned int)o0 << 16 | (unsigned int)o1 << 8 | (unsigned int)o2;
+        } else
+            out = (unsigned int)s0 << 16 | (unsigned int)s1 << 8 | (unsigned int)s2;
+        cp[x] = (cp[x] & ~mask) | (out & mask);
+        if (write) zp[x] = z;
+    }
+    if ((flags & RF_QUERY) && passed && f->query_counts)
+        f->query_counts[(unsigned int)(y / BAND) * f->state_cap + t->state] += passed;
+}
+static inline __attribute__((always_inline)) void span_bl(const GlTri *t, const GlRaster *rs, int y, int xl, int xr, int tex, int dt, int fog, int at, int bl)
+{
+    if (bl) span_t(t, rs, y, xl, xr, tex, dt, fog, at, 1); else span_t(t, rs, y, xl, xr, tex, dt, fog, at, 0);
+}
+static inline __attribute__((always_inline)) void span_at(const GlTri *t, const GlRaster *rs, int y, int xl, int xr, int tex, int dt, int fog, int at, int bl)
+{
+    if (at) span_bl(t, rs, y, xl, xr, tex, dt, fog, 1, bl); else span_bl(t, rs, y, xl, xr, tex, dt, fog, 0, bl);
+}
+static inline __attribute__((always_inline)) void span_fog(const GlTri *t, const GlRaster *rs, int y, int xl, int xr, int tex, int dt, int fog, int at, int bl)
+{
+    if (fog) span_at(t, rs, y, xl, xr, tex, dt, 1, at, bl); else span_at(t, rs, y, xl, xr, tex, dt, 0, at, bl);
+}
+static inline __attribute__((always_inline)) void span_dt(const GlTri *t, const GlRaster *rs, int y, int xl, int xr, int tex, int dt, int fog, int at, int bl)
+{
+    if (dt == 1) span_fog(t, rs, y, xl, xr, tex, 1, fog, at, bl);
+    else if (dt == 2) span_fog(t, rs, y, xl, xr, tex, 2, fog, at, bl);
+    else span_fog(t, rs, y, xl, xr, tex, 0, fog, at, bl);
+}
+static void span(const GlTri *t, const GlRaster *rs, int y, int xl, int xr)
+{
+    STAT(bxgl_stat_spans, 1); STAT(bxgl_stat_pixels, xr - xl + 1);
+    unsigned int flags = rs->flags;
+    int tex = (flags & RF_TEXTURE) != 0, dt;
+    if (flags & RF_TEXTURE1) { span_generic(t, rs, y, xl, xr); return; }
+    if (tex && (rs->unit[0].env != GL_MODULATE || t->linear)) { span_generic(t, rs, y, xl, xr); return; }
+    if (!(flags & RF_DEPTH_TEST)) dt = 0;
+    else if (rs->depth_func == GL_LEQUAL) dt = 1;
+    else if (rs->depth_func == GL_LESS) dt = 2;
+    else { span_generic(t, rs, y, xl, xr); return; }
+    int bl = (flags & RF_BLEND) != 0;
+    if (bl && !(rs->blend_eq == GL_FUNC_ADD && rs->blend_src == GL_SRC_ALPHA && rs->blend_dst == GL_ONE_MINUS_SRC_ALPHA)) { span_generic(t, rs, y, xl, xr); return; }
+    if (tex) span_dt(t, rs, y, xl, xr, 1, dt, (flags & RF_FOG) != 0, (flags & RF_ALPHA_TEST) != 0, bl);
+    else span_dt(t, rs, y, xl, xr, 0, dt, (flags & RF_FOG) != 0, (flags & RF_ALPHA_TEST) != 0, bl);
+}
+
 static int inside(double a, double k, int x, int tie)
 {
     double e = a * (x + 0.5) + k;
@@ -313,7 +433,7 @@ static void raster_rows(int r0, int r1)
                     if (kk < 0 || (kk == 0 && !tie)) xl = xr + 1;
                     continue;
                 }
-                double bound = -kk / a;
+                double bound = -kk * t->ia[k];
                 if (bound < -100000.0) bound = -100000.0;
                 if (bound > 100000.0) bound = 100000.0;
                 int x = gl_ifloor(bound - 0.5);
@@ -353,7 +473,11 @@ void gl_raster_flush(void)
     if (queries && f->query_counts)
         for (unsigned int b = 0; b < bands && b < f->query_bands; b++)
             for (unsigned int i = 0; i < f->state_count; i++) f->query_counts[b * f->state_cap + i] = 0;
+#ifdef BXGL_HOST
+    if (f->tri_count && !bxgl_host_noraster) bgx_parallel(raster_job, 0, bands);
+#else
     if (f->tri_count) bgx_parallel(raster_job, 0, bands);
+#endif
     if (queries && f->query_counts && f->query_add)
         for (unsigned int i = 0; i < f->state_count; i++) {
             if (!(f->states[i].flags & RF_QUERY)) continue;
@@ -362,7 +486,7 @@ void gl_raster_flush(void)
             f->query_add(f->states[i].query, total);
         }
     f->tri_count = 0;
-    f->state_count = 0;
+    f->state_count = 0; cached_state = 0;
 }
 
 typedef struct { const GlRaster *rect; int color, depth; unsigned int value; float depth_value; } ClearJob;

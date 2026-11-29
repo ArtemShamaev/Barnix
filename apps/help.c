@@ -63,7 +63,7 @@ int main(int argc, const char *const *argv)
     line(15, barnix->translate("< > >>      - Linux input / output / append"));
     line(15, barnix->translate("Quotes keep spaces and operators in arguments"));
     line(15, "");
-    line(15, barnix->translate("format DRIVE - erase drive and create empty ext2"));
+    line(15, barnix->translate("format DRIVE - erase drive and create empty ext4"));
     line(15, "su [USER], sudo COMMAND, useradd USER, whoami, logout");
     line(15, "chmod USER=rwx [passwd=PASSWORD] file=/path");
     line(15, "theme NAME; settings: /home/USER/useretc");

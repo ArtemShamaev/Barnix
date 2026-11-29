@@ -379,6 +379,7 @@ static int raw_read(int id, unsigned int lba, void *buffer, unsigned int count)
 }
 static unsigned int little32(const unsigned char *p)
 { return p[0] | ((unsigned int)p[1] << 8) | ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24); }
+static int gpt_partition(int id, unsigned int sectors, int slot, unsigned int *start, unsigned int *count);
 static int select_device(const char *name, int raw)
 {
     DiskSelection next = {DISK_NONE, 0, 0, 0};
@@ -410,19 +411,28 @@ static int select_device(const char *name, int raw)
     next.sectors = physical;
     if (raw) { selected = next; return 0; }
     unsigned char sector[512];
-    /* Prefer a raw ext2 superblock; otherwise locate the first Linux primary
-     * MBR partition. Unsupported filesystems are rejected later, never formatted. */
+    /* Prefer a raw ext2 superblock; otherwise locate a Linux data partition. */
     if (physical < 4 || raw_read(next.id, 2, sector, 1)) return -1;
     if (sector[56] != 0x53 || sector[57] != 0xEF)
     {
         if (raw_read(next.id, 0, sector, 1)) return -1;
         if (sector[510] == 0x55 && sector[511] == 0xAA)
         {
+            /* A FAT32 volume without a partition table (typical flash drive). */
+            if ((sector[0] == 0xEB || sector[0] == 0xE9) && sector[11] == 0 && sector[12] == 2 &&
+                sector[16] >= 1 && sector[16] <= 2 && !sector[22] && !sector[23] && !sector[17] && !sector[18]) {
+                selected = next; return 0;
+            }
+            if (sector[450] == 0xee) {
+                unsigned int start, count;
+                if (gpt_partition(next.id, physical, -1, &start, &count)) return -1;
+                next.offset = start; next.sectors = count; selected = next; return 0;
+            }
             int found = 0;
             for (int i = 0; i < 4; i++)
             {
                 const unsigned char *entry = sector + 446 + i * 16;
-                if (entry[4] != 0x83) continue;
+                if (entry[4] != 0x83 && entry[4] != 0x0b && entry[4] != 0x0c) continue;
                 unsigned int start = little32(entry + 8), count = little32(entry + 12);
                 if (!start || !count || start >= physical || count > physical - start) return -1;
                 next.offset = start; next.sectors = count; found = 1; break;
@@ -433,12 +443,60 @@ static int select_device(const char *name, int raw)
     selected = next;
     return 0;
 }
+/* Read a conventional GPT (128 entries of 128 bytes). Validate both CRCs
+ * before trusting any extent; the protective MBR is never a filesystem. */
+static unsigned int gpt_crc(unsigned int crc, const unsigned char *data, unsigned int bytes)
+{
+    for (unsigned int i = 0; i < bytes; i++) {
+        crc ^= data[i];
+        for (int bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ (0xedb88320U & (0U - (crc & 1U)));
+    }
+    return crc;
+}
+static int gpt_partition(int id, unsigned int sectors, int slot, unsigned int *start, unsigned int *count)
+{
+    static const unsigned char linux_guid[16] = {0xaf,0x3d,0xc6,0x0f,0x83,0x84,0x72,0x47,0x8e,0x79,0x3d,0x69,0xd8,0x47,0x7d,0xe4};
+    static const unsigned char basic_guid[16] = {0xa2,0xa0,0xd0,0xeb,0xe5,0xb9,0x33,0x44,0x87,0xc0,0x68,0xb6,0xb7,0x26,0x99,0xc7};
+    unsigned char header[512], block[512];
+    if (sectors < 68 || raw_read(id, 1, header, 1) || memcmp(header, "EFI PART", 8) ||
+        little32(header + 12) != 92 || little32(header + 24) != 1 || little32(header + 28) ||
+        little32(header + 32) != sectors - 1 || little32(header + 36) ||
+        little32(header + 72) != 2 || little32(header + 76) ||
+        little32(header + 80) != 128 || little32(header + 84) != 128) return -1;
+    unsigned int expected = little32(header + 16);
+    memset(header + 16, 0, 4);
+    if (~gpt_crc(~0U, header, 92) != expected) return -1;
+    unsigned int crc = ~0U, found_start = 0, found_count = 0;
+    for (unsigned int sector = 0; sector < 32; sector++) {
+        if (raw_read(id, 2 + sector, block, 1)) return -1;
+        crc = gpt_crc(crc, block, 512);
+        for (int j = 0; j < 4; j++) {
+            unsigned int index = sector * 4 + j;
+            const unsigned char *entry = block + j * 128;
+            unsigned int first = little32(entry + 32), last = little32(entry + 40);
+            if (slot < 0 ? (!memcmp(entry, linux_guid, 16) || !memcmp(entry, basic_guid, 16)) : (int)index == slot &&
+                (entry[0] || entry[1] || entry[2] || entry[3])) {
+                if (little32(entry + 36) || little32(entry + 44) || first < 34 ||
+                    last < first || last >= sectors - 33) return -1;
+                if (!found_count) { found_start = first; found_count = last - first + 1; }
+            }
+        }
+    }
+    if (~crc != little32(header + 88) || !found_count) return -1;
+    *start = found_start; *count = found_count;
+    return 0;
+}
 static int select_named(const char *name,int raw) {
     int n=strlen(name);
     if(n>=3 && name[n-2]=='p' && name[n-1]>='1' && name[n-1]<='4') {
         char base[32];if(n-2>=32)return -1;memcpy(base,name,n-2);base[n-2]=0;
         if(select_device(base,1))return -1;
         unsigned char mbr[512];if(disk_read(0,mbr)||mbr[510]!=0x55||mbr[511]!=0xaa)return -1;
+        if (mbr[450] == 0xee) {
+            unsigned int start, count;
+            if (gpt_partition(selected.id, selected.sectors, name[n-1]-'1', &start, &count)) return -1;
+            selected.offset=start; selected.sectors=count; return 0;
+        }
         unsigned char *entry=mbr+446+(name[n-1]-'1')*16;
         unsigned int start=little32(entry+8),size=little32(entry+12);
         if(!entry[4]||entry[4]==0xee||!start||!size||start>=selected.sectors||size>selected.sectors-start)return -1;

@@ -231,6 +231,10 @@ int memory64_init(const MultibootInfo *info)
 {
     if (!info) return -1;
     kernel_space = current_space();
+    /* boot.S maps the low 4 GiB at DIRECT_BASE for the main kernel; here the direct map is built
+     * for all RAM from the memory map instead. */
+    ((uint64_t *)(uintptr_t)kernel_space)[256] = 0;
+    paging_switch(kernel_space);
     reserve(0, 0x100000ULL);   /* real-mode memory: BIOS data, processor start-up code */
     reserve(0x100000ULL, (uint64_t)(uintptr_t)kernel_end - 0x100000ULL);
     reserve((uint64_t)(uintptr_t)info, sizeof(*info));

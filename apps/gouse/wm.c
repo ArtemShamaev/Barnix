@@ -4,8 +4,8 @@
 
 extern const GApp app_executive, app_notepad, app_terminal, app_barnocraft, app_paint, app_calculator,
     app_clock, app_calendar, app_cardfile, app_reversi, app_mines, app_puzzle, app_control,
-    app_clipboard, app_about, app_piano, app_media, app_browser, app_guide, app_code, app_store, app_alpha;
-const GApp *const g_apps[] = {&app_executive, &app_browser, &app_store, &app_notepad, &app_terminal, &app_code, &app_alpha, &app_barnocraft, &app_paint,
+    app_clipboard, app_about, app_piano, app_media, app_browser, app_guide, app_code, app_store, app_alpha, app_drivers, app_claude;
+const GApp *const g_apps[] = {&app_executive, &app_browser, &app_claude, &app_store, &app_drivers, &app_notepad, &app_terminal, &app_code, &app_alpha, &app_barnocraft, &app_paint,
     &app_piano, &app_media, &app_calculator, &app_clock, &app_calendar, &app_cardfile, &app_reversi,
     &app_mines, &app_puzzle, &app_control, &app_guide, &app_clipboard, &app_about};
 const int g_app_count = sizeof(g_apps) / sizeof(g_apps[0]);

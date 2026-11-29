@@ -12,10 +12,14 @@ static void cpuid(unsigned int leaf, unsigned int *a, unsigned int *b, unsigned 
 }
 static int has_cpuid(void)
 {
+#ifdef __x86_64__
+    return 1;   /* long mode implies CPUID */
+#else
     unsigned int a, b;
     __asm__ volatile("pushfl; pushfl; popl %0; movl %0,%1; xorl $0x200000,%0; pushl %0; popfl; pushfl; popl %0; popfl"
                      : "=&r"(a), "=&r"(b));
     return ((a ^ b) & 0x200000) != 0;
+#endif
 }
 
 /* One PIT channel 2 one-shot of count ticks; 0 when it finished, -1 when the

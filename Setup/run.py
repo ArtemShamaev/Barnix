@@ -34,6 +34,7 @@ def main():
                         help='boot the selected destination without the installer CD; never create a disk')
     parser.add_argument('--gcc', action='store_true',
                         help='boot the installer LiveCD with the GCC C/C++ toolchain')
+    parser.add_argument('--iso', type=Path, help='installer ISO to boot (default: barnix-setup.iso); a custom ISO runs on qemu-system-x86_64')
     parser.add_argument('--disk', action='append', type=Path,
                         help='existing destination image (repeat for up to eleven disks)')
     parser.add_argument('--transport', choices=['ide', 'sata', 'nvme', 'virtio'], default=None,
@@ -46,7 +47,7 @@ def main():
     efi = args.firmware == 'efi'
     if args.transport is None:
         args.transport = 'virtio' if args.gcc else 'ide'
-    iso = HERE.parent / f'barnix-setup{"-gcc" if args.gcc else ""}.iso'
+    iso = args.iso or HERE.parent / f'barnix-setup{"-gcc" if args.gcc else ""}.iso'
     if args.installed and not args.disk and not os.environ.get('SETUP_DISK'):
         target = HERE / ('target-efi.img' if efi else 'target.img')
         if not installed(target, efi):
@@ -78,7 +79,7 @@ def main():
             parser.error('disk names containing commas are not supported by this launcher')
     # OVMF ignores -boot once=d and would try the empty disk, then PXE, before the
     # CD; under UEFI the boot order comes from bootindex, and the NIC gets no PXE ROM.
-    command = ['qemu-system-x86_64' if efi else 'qemu-system-i386', '-m', '4096M' if args.gcc else '512M',
+    command = ['qemu-system-x86_64' if efi or args.iso else 'qemu-system-i386', '-m', '4096M' if args.gcc else '512M',
                '-boot', 'menu=on' if efi else 'order=c,menu=on' if args.installed else 'order=c,once=d,menu=on',
                '-netdev', 'user,id=net0', '-device', 'e1000,netdev=net0' + (',romfile=' if efi else '')]
     # KVM, cores, a window that captures the mouse, and sound (scripts/qemu_host.py).

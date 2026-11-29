@@ -237,6 +237,8 @@ int web_find(WDoc *doc, const char *text, int from_item);   /* item index or -1 
 /* Forms */
 int web_submit(WDoc *doc, WControl *submitter, char *url, int capacity, char *body, int body_capacity);   /* 0 GET, 1 POST, -1 */
 WImage *web_png(const unsigned char *data, int length);
+WImage *web_jpeg(const unsigned char *data, int length);
+WImage *web_image(const unsigned char *data, int length);   /* PNG or JPEG by its signature */
 const char *web_text_of(const WNode *n, char *out, int capacity);   /* concatenated text */
 /* querySelectorAll: elements below scope matching a selector list, in document
  * order; -1 for a selector the engine does not understand. The arena is left as it was. */

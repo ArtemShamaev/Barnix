@@ -33,7 +33,7 @@ typedef unsigned long long SignalSet;
 typedef struct {
     int state, pid, tgid, parent, pgid, sid, status, exit_signal;
     int wait_pid, wait_options;
-    unsigned int wait_status, wait_rusage;
+    unsigned int wait_status, wait_rusage, wait_info;   /* wait_info: waitid's siginfo */
     unsigned int wake, kind, generation, woken, restart, futex_space, futex_address;
     unsigned int clear_tid, vfork_child, alt_stack, alt_size, alt_flags;
     unsigned int space, files, handlers, orig_eax, suspended, restarting, restart_wake;
@@ -263,6 +263,15 @@ static void copy_rusage(const LinuxSpace *space, unsigned int address)
     static const unsigned char zero[72];
     if (address) linux_space_write(space, address, zero, sizeof(zero));
 }
+/* waitid's siginfo_t: SIGCHLD, the child's pid and how it ended. */
+static void write_siginfo(LinuxSpace *space, unsigned int address, const Task *child)
+{
+    unsigned int info[8] = {17, 0, 0, (unsigned int)child->pid, 0, 0, 0, 0};
+    if (!address) return;
+    if (child->status & 0x7f) { info[2] = child->status & 0x80 ? 3 : 2; info[5] = (unsigned int)child->status & 0x7f; }
+    else { info[2] = 1; info[5] = ((unsigned int)child->status >> 8) & 255; }
+    linux_space_write(space, address, info, sizeof(info));
+}
 static void wake_waiters(void)
 {
     for (unsigned int i = 0; i < LINUX_TASK_LIMIT; i++) {
@@ -274,8 +283,10 @@ static void wake_waiters(void)
             if (parent->wait_status)
                 linux_space_write(&spaces[parent->space], parent->wait_status, &child->status, 4);
             copy_rusage(&spaces[parent->space], parent->wait_rusage);
-            parent->frame.eax = child->pid;
-            parent->state = READY; child->state = UNUSED;
+            write_siginfo(&spaces[parent->space], parent->wait_info, child);
+            parent->frame.eax = parent->wait_info ? 0 : (unsigned int)child->pid;   /* waitid returns 0 */
+            parent->state = READY;
+            if (!(parent->wait_options & 0x01000000)) child->state = UNUSED;   /* WNOWAIT leaves it to be waited for */
             break;
         }
     }
@@ -736,11 +747,12 @@ static int clone_task(LinuxTrapFrame *frame, unsigned int flags, unsigned int st
     schedule(frame);
     return pid;
 }
-static int wait_task(LinuxTrapFrame *frame, int pid, unsigned int status, unsigned int options, unsigned int rusage)
+static int wait_task(LinuxTrapFrame *frame, int pid, unsigned int status, unsigned int options, unsigned int rusage, unsigned int info)
 {
-    if (options & ~(1U | 2U | 8U | 0x40000000U | 0x80000000U | 0x20000000U)) return -22;
+    if (options & ~(1U | 2U | 8U | 0x01000000U | 0x40000000U | 0x80000000U | 0x20000000U)) return -22;
     if (status && !linux_user_range(status, 4)) return -14;
     if (rusage && !linux_user_range(rusage, 72)) return -14;
+    if (info && !linux_user_range(info, 32)) return -14;
     Task *parent = &tasks[current];
     int children = 0;
     for (unsigned int i = 0; i < LINUX_TASK_LIMIT; i++) {
@@ -750,12 +762,18 @@ static int wait_task(LinuxTrapFrame *frame, int pid, unsigned int status, unsign
         if (child->state != ZOMBIE) continue;
         if (status) memcpy((void *)(uintptr_t)status, &child->status, 4);
         if (rusage) memset((void *)(uintptr_t)rusage, 0, 72);
-        int result = child->pid; child->state = UNUSED;
-        return result;
+        int result = child->pid;
+        if (info) { write_siginfo(&spaces[parent->space], info, child); result = 0; }
+        if (!(options & 0x01000000)) child->state = UNUSED;   /* WNOWAIT only looks */
+        return info ? 0 : result;
     }
     if (!children) return -10;
-    if (options & 1) return 0;   /* WNOHANG */
+    if (options & 1) {   /* WNOHANG: waitid reports "nothing" with a zeroed siginfo */
+        if (info) { static const unsigned char zero[32]; linux_space_write(&spaces[parent->space], info, zero, sizeof(zero)); }
+        return 0;
+    }
     parent->wait_pid = pid; parent->wait_status = status; parent->wait_rusage = rusage;
+    parent->wait_info = info; parent->wait_options = (int)options;
     save_current(frame); parent->state = WAITING;
     schedule(frame);
     return (int)frame->eax;
@@ -981,8 +999,14 @@ int linux_task_syscall(LinuxTrapFrame *frame)
         if (result < 0) frame->eax = (unsigned int)result;
         return 1;
     }
-    case __NR_waitpid: frame->eax = (unsigned int)wait_task(frame, (int)a, b, c, 0); return 1;
-    case 114: frame->eax = (unsigned int)wait_task(frame, (int)a, b, c, frame->esi); return 1;   /* wait4 */
+    case __NR_waitpid: frame->eax = (unsigned int)wait_task(frame, (int)a, b, c, 0, 0); return 1;
+    case 114: frame->eax = (unsigned int)wait_task(frame, (int)a, b, c, frame->esi, 0); return 1;   /* wait4 */
+    case 284: {   /* waitid(idtype, id, siginfo, options, rusage) */
+        if (a > 2 || !(frame->esi & 4) || !c || (a == 1 && !b)) { frame->eax = (unsigned int)-22; return 1; }   /* WEXITED and a siginfo are required */
+        int pid = a == 0 ? -1 : a == 1 ? (int)b : b ? -(int)b : 0;   /* P_ALL, P_PID, P_PGID */
+        frame->eax = (unsigned int)wait_task(frame, pid, 0, frame->esi & ~4U, frame->edi, c);
+        return 1;
+    }
     case __NR_exit: exit_thread(frame, (int)(a & 255) << 8, 0); return 1;
     case __NR_exit_group: exit_thread(frame, (int)(a & 255) << 8, 1); return 1;
     case __NR_getpid: frame->eax = me->tgid; return 1;
@@ -1082,15 +1106,15 @@ extern unsigned int linux_fault_vector, linux_fault_error;
 void linux_task_fault_from_regs(LinuxTrapFrame *frame)
 {
     if (linux_fault_vector == 14) {
-        unsigned int cr2;
+        unsigned long cr2;
         __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
-        if (linux_memory_fault(cr2, linux_fault_error & 2)) return;   /* a page made on first touch */
+        if (linux_memory_fault((unsigned int)cr2, linux_fault_error & 2)) return;   /* a page made on first touch */
     }
     extern int linux_trace;
     if (linux_trace) {
         static const char hex[] = "0123456789abcdef";
         char text[64] = "[fault vector xx eip xxxxxxxx cr2 xxxxxxxx]\n";
-        unsigned int cr2; __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+        unsigned long cr2; __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
         text[14] = hex[(linux_fault_vector >> 4) & 15]; text[15] = hex[linux_fault_vector & 15];
         for (int i = 0; i < 8; i++) { text[21 + i] = hex[(frame->eip >> (28 - 4 * i)) & 15]; text[34 + i] = hex[(cr2 >> (28 - 4 * i)) & 15]; }
         for (const char *q = text; *q; q++) __asm__ volatile("outb %0, %1" : : "a"(*q), "Nd"((unsigned short)0xe9));

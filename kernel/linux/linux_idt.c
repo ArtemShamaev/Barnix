@@ -9,6 +9,7 @@
 #include "linux_memory.h"
 #include "memory.h"
 
+#ifndef __x86_64__
 typedef struct { unsigned short low, selector; unsigned char zero, flags; unsigned short high; } __attribute__((packed)) IdtGate;
 typedef struct { unsigned short limit; unsigned int address; } __attribute__((packed)) IdtPointer;
 static IdtGate idt[256];
@@ -43,6 +44,7 @@ void linux_idt_init(void)
     __asm__ volatile("lidtl %0" : : "m"(pointer));
 }
 
+#endif
 unsigned int linux_io_deadline;
 int linux_trace;   /* kernel command line "linux-trace": every system call on port 0xE9 */
 static void trace_text(const char *text) { while (*text) __asm__ volatile("outb %0, %1" : : "a"(*text++), "Nd"((unsigned short)0xe9)); }
@@ -131,6 +133,7 @@ void linux_syscall_from_regs(LinuxTrapFrame *regs)
     linux_task_return(regs);
 }
 
+#ifndef __x86_64__
 void linux_idt_restore(void)
 {
     __asm__ volatile("lidtl %0" : : "m"(previous_idt) : "memory");
@@ -169,3 +172,4 @@ void linux_kernel_fault(const unsigned int *frame)
     for (int i = 0; i < n; i++) __asm__ volatile("outb %0, %1" : : "a"(text[i]), "Nd"((unsigned short)0xe9));
     panic(text);
 }
+#endif

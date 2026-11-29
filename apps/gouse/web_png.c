@@ -134,3 +134,9 @@ WImage *web_png(const unsigned char *data, int length)
     }
     return image;
 }
+
+WImage *web_image(const unsigned char *data, int length)
+{
+    if (length > 3 && data[0] == 0xff && data[1] == 0xd8) return web_jpeg(data, length);
+    return web_png(data, length);
+}

@@ -16,12 +16,12 @@
 #define PREFIX_SECTORS 2048U
 #define ROOT_SECTORS 12288U  /* 6 MiB template: Setup/build.py FS_SECTORS, ext2_import.inc */
 #define PAYLOAD_SECTORS (PREFIX_SECTORS + ROOT_SECTORS)
-/* Every installation boots both ways, like a Linux distribution: BIOS GRUB
- * in the MBR and the gap before the first partition, UEFI GRUB in an ESP. */
+/* MBR installations boot by BIOS GRUB in the embedding gap and UEFI GRUB in
+ * the ESP. GPT installations use UEFI GRUB in the ESP. */
 #define ESP_SECTORS (64U * 2048U)
 #define SYSTEM_START (PREFIX_SECTORS + ESP_SECTORS)
-#define SETUP_MODULES 5
-#define GCC_MODULE 4
+#define SETUP_MODULES 6
+#define GCC_MODULE 5
 #ifdef BARNIX_EFI
 #define BOOT_LABEL "LiveCD  |  UEFI x64  |  Barnix ext2"
 #else
@@ -91,9 +91,9 @@ static const char *package_hash(const char *name)
 {
     static char hash[65];
     if (!modules_valid(setup_info)) return NULL;
-    const MultibootModule *modules = (const MultibootModule *)setup_info->modules;
+    const MultibootModule *modules = (const MultibootModule *)(uintptr_t)setup_info->modules;
     const MultibootModule *manifest = &modules[2];
-    const char *text = (const char *)manifest->start;
+    const char *text = (const char *)(uintptr_t)manifest->start;
     unsigned int size = manifest->end - manifest->start, name_length = strlen(name);
     if (manifest->end <= manifest->start || size > 1024) return NULL;
     for (unsigned int i = 0; i + name_length + 66 <= size; i++) {
@@ -403,6 +403,54 @@ static int configure_users(void) {
 
 static PartitionTable layout;
 static int layout_mode,root_slot=-1,esp_slot=-1;
+static void put32(unsigned char *p,unsigned int value) { for(int i=0;i<4;i++)p[i]=(unsigned char)(value>>(8*i)); }
+static unsigned int gpt_crc(unsigned int crc,const unsigned char *data,unsigned int size) {
+    for(unsigned int i=0;i<size;i++) { crc^=data[i];for(int b=0;b<8;b++)crc=(crc>>1)^(0xedb88320U&(0U-(crc&1U))); }
+    return crc;
+}
+/* Publish the protective MBR last, after both GPT tables are durable. */
+static int write_gpt(DiskSelection target) {
+    static const unsigned char esp_guid[16]={0x28,0x73,0x2a,0xc1,0x1f,0xf8,0xd2,0x11,0xba,0x4b,0x00,0xa0,0xc9,0x3e,0xc9,0x3b};
+    static const unsigned char linux_guid[16]={0xaf,0x3d,0xc6,0x0f,0x83,0x84,0x72,0x47,0x8e,0x79,0x3d,0x69,0xd8,0x47,0x7d,0xe4};
+    unsigned char entries[512],header[512],mbr[512];
+    unsigned int seed=target.sectors^(target.id<<24);
+    volatile unsigned int *ticks=(volatile unsigned int *)0x46c;
+    __asm__("" : "+r"(ticks));seed^=*ticks;
+    unsigned int array_crc=~0U;
+    for(unsigned int sector=0;sector<32;sector++) {
+        memset(entries,0,sizeof(entries));
+        if(sector==0)for(int i=0;i<4;i++)if(layout.entries[i].type) {
+            unsigned char *e=entries+i*128;
+            memcpy(e,layout.entries[i].type==0xef?esp_guid:linux_guid,16);
+            unsigned int value=seed^(0x9e3779b9U*(unsigned int)(i+1));
+            for(int b=0;b<16;b++){value^=value<<13;value^=value>>17;value^=value<<5;e[16+b]=(unsigned char)value;}
+            e[23]=(e[23]&0x0f)|0x40;e[24]=(e[24]&0x3f)|0x80;
+            put32(e+32,layout.entries[i].start);
+            put32(e+40,layout.entries[i].start+layout.entries[i].size-1);
+        }
+        array_crc=gpt_crc(array_crc,entries,512);
+        if(disk_write(2+sector,entries)||disk_write(target.sectors-33+sector,entries))return -1;
+    }
+    array_crc=~array_crc;
+    for(int copy=0;copy<2;copy++) {
+        memset(header,0,sizeof(header));memcpy(header,"EFI PART",8);
+        put32(header+8,0x00010000);put32(header+12,92);
+        put32(header+24,copy?target.sectors-1:1);
+        put32(header+32,copy?1:target.sectors-1);
+        put32(header+40,34);put32(header+48,target.sectors-34);
+        unsigned int value=seed^0xa53c9e17U;
+        for(int b=0;b<16;b++){value^=value<<13;value^=value>>17;value^=value<<5;header[56+b]=(unsigned char)value;}
+        header[63]=(header[63]&0x0f)|0x40;header[64]=(header[64]&0x3f)|0x80;
+        put32(header+72,copy?target.sectors-33:2);put32(header+80,128);put32(header+84,128);put32(header+88,array_crc);
+        put32(header+16,~gpt_crc(~0U,header,92));
+        if(disk_write(copy?target.sectors-1:1,header))return -1;
+    }
+    memset(mbr,0,sizeof(mbr));mbr[510]=0x55;mbr[511]=0xaa;
+    mbr[450]=0xee;put32(mbr+454,1);put32(mbr+458,target.sectors-1);
+    if(disk_flush()||disk_write(0,mbr)||disk_flush())return -1;
+    if(disk_read(0,entries)||memcmp(entries,mbr,512))return -1;
+    return 0;
+}
 static int decimal(const char *text,unsigned int *n) {
     *n=0;if(!text||!*text)return -1;
     for(;*text;text++){if(*text<'0'||*text>'9'||*n>2000000)return -1;*n=*n*10+*text-'0';}return 0;
@@ -420,18 +468,34 @@ static int choose_layout(void) {
         frame(1,say("Partitioning mode","Способ разметки"));
         option(8,layout_mode==0,say("Automatic: erase disk","Авто: стереть диск"));
         option(10,layout_mode==1,say("Automatic: add in free space","Авто: добавить в свободном месте"));
-        option(12,layout_mode==2,say("Fully manual partitioning","Полностью ручная разметка"));
-        label(25,16,0x08,say("MBR: up to four primary partitions.","MBR: до четырёх основных разделов."));
+        option(12,layout_mode==2,say("Fully manual MBR partitioning","Ручная разметка MBR"));
+#ifdef BARNIX_EFI
+        option(14,layout_mode==3,say("Automatic: erase disk, GPT","Авто: стереть диск, GPT"));
+#endif
+        label(25,16,0x08,say("MBR: preserve/add; GPT: erase and create.","MBR: сохранить/добавить; GPT: создать заново."));
         unsigned int key=wizard_key();
         if(key==KEY_ESCAPE)return 0;
-        if(key>=SETUP_OPTION && key<SETUP_OPTION+3)layout_mode=key-SETUP_OPTION;
+        if(key>=SETUP_OPTION && key<SETUP_OPTION+3
+#ifdef BARNIX_EFI
+           +1
+#endif
+           )layout_mode=key-SETUP_OPTION;
         if(key==KEY_UP&&layout_mode)layout_mode--;
-        if(key==KEY_DOWN&&layout_mode<2)layout_mode++;
+        if(key==KEY_DOWN&&layout_mode<
+#ifdef BARNIX_EFI
+           3
+#else
+           2
+#endif
+           )layout_mode++;
         if(key!='\n')continue;
+        if(layout_mode==3 && targets[selected].capacity != targets[selected].disk.sectors) {
+            label(25,18,0x0c,"GPT requires a disk below 2 TiB.");wizard_key();continue;
+        }
         DiskSelection previous=disk_selection();
         int failed=disk_select_raw(targets[selected].name)||partition_read(&layout);
         disk_restore(previous);
-        if(layout_mode==0){memset(&layout,0,sizeof(layout));layout.sectors=targets[selected].disk.sectors;}
+        if(layout_mode==0||layout_mode==3){memset(&layout,0,sizeof(layout));layout.sectors=targets[selected].disk.sectors-(layout_mode==3?33:0);}
         else if(failed){label(25,18,0x0c,"Unsupported table. ESC or erase mode.");wizard_key();continue;}
         root_slot=esp_slot=-1;
         if(layout_mode!=2) {
@@ -548,11 +612,11 @@ static int install_package(const char *name, const char *en, const char *ru, uns
     progress(en, ru, percent);
     if (!strcmp(name, "gcc")) {
         if (!gcc_module_present()) return -1;
-        const MultibootModule *modules = (const MultibootModule *)setup_info->modules;
+        const MultibootModule *modules = (const MultibootModule *)(uintptr_t)setup_info->modules;
         const MultibootModule *module = &modules[GCC_MODULE];
         if (module->end <= module->start) return -1;
         PackageProgress state = {"Installing GCC C/C++ offline", "Установка GCC C/C++ без сети", percent, 97, percent, 0xffffffffU};
-        return setup_install_package_memory((const void *)module->start, module->end - module->start,
+        return setup_install_package_memory((const void *)(uintptr_t)module->start, module->end - module->start,
                                             hash, package_progress, &state);
     }
     char url[160]; strcpy(url, repository);
@@ -564,25 +628,27 @@ static int install_package(const char *name, const char *en, const char *ru, uns
 }
 static int patch_boot_slot(unsigned char *bytes,unsigned int size,int slot) {
     int count=0;
-    for(unsigned int i=0;i+6<=size;i++)if(!memcmp(bytes+i,"msdos",5)&&bytes[i+5]>='1'&&bytes[i+5]<='4') {
-        bytes[i+5]='1'+slot;count++;
+    const char *prefix=layout_mode==3?"gpt":"msdos";
+    unsigned int length=layout_mode==3?3:5;
+    for(unsigned int i=0;i+length+1<=size;i++)if(!memcmp(bytes+i,prefix,length)&&bytes[i+length]>='1'&&bytes[i+length]<='4') {
+        bytes[i+length]='1'+slot;count++;
     }
     return count?0:-1;
 }
 static int install_image(const MultibootInfo *info)
 {
     if (!modules_valid(info)) return -1;
-    const MultibootModule *modules = (const MultibootModule *)info->modules;
+    const MultibootModule *modules = (const MultibootModule *)(uintptr_t)info->modules;
     const MultibootModule *module = &modules[1];
     if (module->end <= module->start || module->end - module->start != PAYLOAD_SECTORS * 512) return -1;
-    const unsigned char *payload = (const unsigned char *)module->start;
+    const unsigned char *payload = (const unsigned char *)(uintptr_t)module->start;
     if (payload[510] != 0x55 || payload[511] != 0xaa || payload[450] != 0x83 ||
         get32le(payload + 454) != PREFIX_SECTORS || get32le(payload + 458) != ROOT_SECTORS ||
         payload[PREFIX_SECTORS * 512 + 1080] != 0x53 || payload[PREFIX_SECTORS * 512 + 1081] != 0xef) return -1;
-    const MultibootModule *esp_module = &modules[3];
+    const MultibootModule *esp_module = &modules[layout_mode==3?4:3];
     if (esp_module->end <= esp_module->start) return -1;
     unsigned int esp_bytes = esp_module->end - esp_module->start;
-    const unsigned char *esp = (const unsigned char *)esp_module->start;
+    const unsigned char *esp = (const unsigned char *)(uintptr_t)esp_module->start;
     if (esp_bytes < 512 || esp_bytes > ESP_SECTORS * 512 || (esp_bytes & 511) ||
         esp[510] != 0x55 || esp[511] != 0xaa || get32le(esp + 32) != ESP_SECTORS) return -1;
     if(!valid_layout())return -1;
@@ -607,18 +673,32 @@ static int install_image(const MultibootInfo *info)
     /* Make the disk unbootable first. Publish its partition table and boot
      * signature only after payload verification and configuration succeed. */
     memset(verify_buffer, 0, 512);
-    if (layout_mode == 0 && (disk_write(0, verify_buffer) || disk_flush())) return -1;
+    if ((layout_mode == 0 || layout_mode == 3) && (disk_write(0, verify_buffer) || disk_flush())) return -1;
+    if (layout_mode == 0) {
+        /* A GPT-to-MBR reinstall must remove the old backup GPT as well. */
+        for (unsigned int s = target.sectors - 33; s < target.sectors; s++)
+            if (disk_write(s, verify_buffer)) return -1;
+        if (disk_flush()) return -1;
+    }
+    if (layout_mode == 3) {
+        /* Remove stale BIOS cores and the old primary GPT before installing. */
+        for (unsigned int s = 1; s < PREFIX_SECTORS; s++)
+            if (disk_write(s, verify_buffer)) return -1;
+        if (disk_flush()) return -1;
+    }
     /* Four BIOS core images occupy fixed slots in the embedding gap; this
      * also replaces stale GPT/BIOS metadata there. */
-    for (unsigned int s = 1; s < PREFIX_SECTORS; s++) {
-        if (disk_write(s, payload + s * 512)) return -1;
-        if (!(s % 128)) progress("Copying the bootloader", "Копирование загрузчика", s * 5 / PREFIX_SECTORS);
-    }
-    if (disk_flush()) return -1;
-    for (unsigned int s = 1; s < PREFIX_SECTORS;) {
-        unsigned int count = PREFIX_SECTORS - s; if (count > 8) count = 8;
-        if (disk_read_many(s, verify_buffer, count) || memcmp(verify_buffer, payload + s * 512, count * 512)) return -1;
-        s += count;
+    if(layout_mode!=3) {
+        for (unsigned int s = 1; s < PREFIX_SECTORS; s++) {
+            if (disk_write(s, payload + s * 512)) return -1;
+            if (!(s % 128)) progress("Copying the bootloader", "Копирование загрузчика", s * 5 / PREFIX_SECTORS);
+        }
+        if (disk_flush()) return -1;
+        for (unsigned int s = 1; s < PREFIX_SECTORS;) {
+            unsigned int count = PREFIX_SECTORS - s; if (count > 8) count = 8;
+            if (disk_read_many(s, verify_buffer, count) || memcmp(verify_buffer, payload + s * 512, count * 512)) return -1;
+            s += count;
+        }
     }
     progress("Writing EFI System Partition", "Запись системного раздела EFI", 5);
     for (unsigned int s = 0; s < esp_bytes / 512; s++) {
@@ -635,7 +715,7 @@ static int install_image(const MultibootInfo *info)
     partition.sectors = layout.entries[root_slot].size;
     if (partition.sectors > FS_MAX_BLOCKS * 2) partition.sectors = FS_MAX_BLOCKS * 2;
     disk_restore(partition);
-    progress("Formatting ext2 (up to 5 GiB)", "Форматирование ext2 (до 5 ГиБ)", 45);
+    progress("Formatting ext4 (up to 5 GiB)", "Форматирование ext4 (до 5 ГиБ)", 45);
     if (fs_format_selected()) return -1;
     progress("Copying and verifying system files", "Копирование и проверка файлов системы", 60);
     if (fs_import_template(payload + PREFIX_SECTORS * 512, ROOT_SECTORS * 512)) return -1;
@@ -691,11 +771,15 @@ static int install_image(const MultibootInfo *info)
     disk_restore(target);
     progress("Enabling boot from the installed disk", "Подготовка загрузки с установленного диска", 98);
     if(!valid_layout())return -1;
-    memcpy(layout.sector,payload,440);
-    unsigned int core_lba=1+root_slot*512;
-    for(int i=0;i<8;i++)layout.sector[0x5c+i]=i<4?(core_lba>>(8*i)):0;
-    layout.entries[root_slot].boot=0x80;
-    if(partition_write(&layout))return -1;
+    if(layout_mode==3) {
+        if(write_gpt(target))return -1;
+    } else {
+        memcpy(layout.sector,payload,440);
+        unsigned int core_lba=1+root_slot*512;
+        for(int i=0;i<8;i++)layout.sector[0x5c+i]=i<4?(core_lba>>(8*i)):0;
+        layout.entries[root_slot].boot=0x80;
+        if(partition_write(&layout))return -1;
+    }
     return 0;
 }
 static void restore_live(void)
