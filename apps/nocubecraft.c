@@ -101,8 +101,8 @@ static void textures_init(void)
         glBindTexture(GL_TEXTURE_2D, tex_name[t]);
         glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, TEXELS, TEXELS, 0, GL_RGBA, GL_UNSIGNED_BYTE, ncc_atlas + t * TEXELS * TEXELS * 4);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
         for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
@@ -245,15 +245,18 @@ static void world_update(int gen_budget, int mesh_budget)
     }
     PROF(prof_gen += now_ms() - t0; t0 = now_ms());
     vox_cols = 0;
-    for (int i = 0; i < n && mesh_budget > 0; i++) {
+    for (int i = 0; i < n; i++) {
         Col *c = order[i];
         if (!c->done || dist[i] > (int)(vox_r * vox_r) + 400) continue;
         Col *nb[4] = {col_find(c->cx - 1, c->cz), col_find(c->cx + 1, c->cz), col_find(c->cx, c->cz - 1), col_find(c->cx, c->cz + 1)};
         if (!nb[0] || !nb[1] || !nb[2] || !nb[3] || !nb[0]->done || !nb[1]->done || !nb[2]->done || !nb[3]->done) continue;
-        for (int sy = c->hi; sy >= c->lo && mesh_budget > 0; sy--) for (int k = 0; k < 16 && mesh_budget > 0; k++) {
+        int pending = 0;
+        for (int sy = c->hi; sy >= c->lo; sy--) for (int k = 0; k < 16; k++) {
             Sec *s = &c->sec[sy][k];
-            if (s->gen && s->dirty) { sec_build(c, k & 3, k >> 2, sy); mesh_budget--; PROF(prof_secs++); }
+            if (!s->gen || !s->dirty || sec_hidden(c, k, sy)) continue;
+            if (mesh_budget > 0) { sec_build(c, k & 3, k >> 2, sy); mesh_budget--; PROF(prof_secs++); } else pending = 1;
         }
+        if (!pending) c->ready = 1;
     }
     PROF(prof_mesh += now_ms() - t0);
 }
@@ -264,7 +267,7 @@ static int world_ready(void)
     for (int dz = -2; dz <= 2; dz++) for (int dx = -2; dx <= 2; dx++) {
         Col *c = col_find(pcx + dx, pcz + dz);
         if (!c || !c->done) return 0;
-        for (int sy = c->lo; sy <= c->hi; sy++) for (int k = 0; k < 16; k++) if (c->sec[sy][k].dirty) return 0;
+        for (int sy = c->lo; sy <= c->hi; sy++) for (int k = 0; k < 16; k++) if (c->sec[sy][k].dirty && !sec_hidden(c, k, sy)) return 0;
     }
     return 1;
 }

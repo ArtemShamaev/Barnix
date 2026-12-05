@@ -1,6 +1,7 @@
 /* NoCubeCraft for Barnix: the player, digging and building, drops, inventory and crafting, screens, saving and the main loop.
  * Included by nocubecraft.c. */
 
+static int fdiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 static unsigned char key_down[256], key_hit[256];
 static int lmb, rmb, lmb_hit, rmb_hit, wheel_d, mouse_dx, mouse_dy, mouse_px, mouse_py;
 static float notice_t;
@@ -30,6 +31,19 @@ static int recipe_match(const Slot *grid, int gw, int *out_n)
     return 0;
 }
 static void craft_take(Slot *grid, int gw) { for (int i = 0; i < gw * gw; i++) if (grid[i].id && --grid[i].n <= 0) { grid[i].id = 0; grid[i].n = 0; } }
+/* one furnace for the whole world for now: input, fuel, output, burn time left, cooking progress */
+static Slot fn_in, fn_fuel, fn_out;
+static float fn_burn, fn_cook;
+static void furnace_update(float dt)
+{
+    int res = smelt_of(fn_in.id);
+    int can = res && fn_in.n > 0 && (!fn_out.id || (fn_out.id == res && fn_out.n < 999));
+    if (fn_burn <= 0 && can && fn_fuel.n > 0 && fuel_of(fn_fuel.id) > 0) { fn_burn = fuel_of(fn_fuel.id) * 10; if (--fn_fuel.n == 0) fn_fuel.id = 0; }
+    if (fn_burn > 0) {
+        fn_burn -= dt;
+        if (can) { fn_cook += dt; if (fn_cook >= 10) { fn_cook = 0; if (--fn_in.n == 0) fn_in.id = 0; fn_out.id = res; fn_out.n++; } } else fn_cook = 0;
+    } else fn_cook = 0;
+}
 static void inv_close(void)
 {
     inv_open = 0;
@@ -119,12 +133,12 @@ static void player_update(float dt)
     regen_t += dt;
     if (regen_t > 4) { regen_t = 0; if (hunger >= 18 && health < 20) health++; else if (hunger == 0 && health > 1) health--; }
     cam_x = px_; cam_y = py_ + (sneaking ? 1.32f : 1.62f); cam_z = pz_;
+    { Col *cc = col_find(fdiv((int)floorf(cam_x * 4), 64), fdiv((int)floorf(cam_z * 4), 64)); cam_under = cc && cam_y < ground_at(cc, ((int)floorf(cam_x * 4)) & 63, ((int)floorf(cam_z * 4)) & 63) - 2.5f; }
     head_water = BMAT(cell_get((int)floorf(cam_x * 4), (int)floorf((cam_y - WORLD_BOTTOM) * 4), (int)floorf(cam_z * 4))) == M_WATER;
 }
 
 /* ---------------------------------------------------------------- picking */
 #define REACH 5.0f
-static int fdiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 static void pick_block(void)
 {
     float dx = -sinf(yaw) * cosf(pitch), dy = sinf(pitch), dz = -cosf(yaw) * cosf(pitch);
@@ -264,6 +278,7 @@ static void use_block(void)
     if (!target) return;
     int hm = BMAT(cell_get(hit_c[0], hit_c[1], hit_c[2]));
     if (hm == M_CTABLE) { craft_mode = 1; inv_open = 1; return; }
+    if (hm == M_FURNACE) { craft_mode = 2; inv_open = 1; return; }
     if (!s->id || s->id >= NMAT || !is_opaque_mat(s->id) || s->n <= 0) return;
     int org[3], cells[512][4], n = size_cells, shape = shape_sel, count;
     place_origin(org);
@@ -517,11 +532,13 @@ static int slot_click(BgxCanvas *c, Slot *s, int x, int y, int size, int kind, i
     draw_slot_icon(c, s, x, y, size);
     if (!hover || (!lclick && !rclick)) return 0;
     sfx(SD_CLICK, 60);
-    if (kind == 1) {   /* take-only output */
+    if (kind == 1 || kind == 2) {   /* take-only output: 1 crafting result, 2 furnace output */
         if (!s->id) return 0;
-        if (held.id == 0 || (held.id == s->id && held.n + s->n <= max_stack(s->id))) { if (held.id == 0) held = *s; else held.n += s->n; return 2; }
+        if (held.id == 0 || (held.id == s->id && held.n + s->n <= max_stack(s->id))) { if (held.id == 0) held = *s; else held.n += s->n; if (kind == 2) { s->id = 0; s->n = 0; } return 2; }
         return 0;
     }
+    if (kind == 3 && held.id && !smelt_of(held.id)) return 0;
+    if (kind == 4 && held.id && fuel_of(held.id) <= 0) return 0;
     if (lclick) {
         if (held.id == 0) { held = *s; s->id = 0; s->n = 0; }
         else if (s->id == 0) { *s = held; held.id = 0; held.n = 0; }
@@ -546,13 +563,22 @@ static void draw_inventory(BgxCanvas *c, int lclick, int rclick)
     bgx_blend(c, 0, 0, W, H, 0x000000, 140);
     bgx_fill(c, x0, y0, pw, ph, 0x2a303a);
     bgx_frame(c, x0, y0, pw, ph, 2, 0x8a94a4);
-    text(c, x0 + 10, y0 + 6, craft_mode == 1 ? "Верстак" : "Инвентарь", 0xffffff, 1);
+    text(c, x0 + 10, y0 + 6, craft_mode == 2 ? "Печь" : craft_mode == 1 ? "Верстак" : "Инвентарь", 0xffffff, 1);
     int gx = x0 + 20;
-    for (int y = 0; y < gw; y++) for (int x = 0; x < gw; x++) slot_click(c, &craft[y * gw + x], gx + x * P, top + y * P, S, 0, lclick, rclick);
-    int out_n = 0, res = recipe_match(craft, gw, &out_n);
-    Slot out = {res, out_n, tool_max(res)};
-    bgx_fill(c, gx + gw * P + 8, top + P * gw / 2 - 2, 20, 4, 0x8a94a4);
-    if (slot_click(c, &out, gx + gw * P + 40, top + (gw * P - S) / 2, S, 1, lclick, rclick) == 2) craft_take(craft, gw);
+    if (craft_mode == 2) {
+        slot_click(c, &fn_in, gx, top, S, 3, lclick, rclick);
+        slot_click(c, &fn_fuel, gx, top + 2 * P, S, 4, lclick, rclick);
+        slot_click(c, &fn_out, gx + 4 * P, top + P, S, 2, lclick, rclick);
+        bgx_fill(c, gx + P + 4, top + P + S / 2 - 3, 2 * P, 6, 0x181c22);
+        bgx_fill(c, gx + P + 4, top + P + S / 2 - 3, (int)(2 * P * fn_cook / 10), 6, 0xf0a030);
+        if (fn_burn > 0) bgx_fill(c, gx + S / 2 - 4, top + P + 2, 8, 14, 0xff8020);
+    } else {
+        for (int y = 0; y < gw; y++) for (int x = 0; x < gw; x++) slot_click(c, &craft[y * gw + x], gx + x * P, top + y * P, S, 0, lclick, rclick);
+        int out_n = 0, res = recipe_match(craft, gw, &out_n);
+        Slot out = {res, out_n, tool_max(res)};
+        bgx_fill(c, gx + gw * P + 8, top + P * gw / 2 - 2, 20, 4, 0x8a94a4);
+        if (slot_click(c, &out, gx + gw * P + 40, top + (gw * P - S) / 2, S, 1, lclick, rclick) == 2) craft_take(craft, gw);
+    }
     int iy = top + 3 * P + 20;
     text(c, x0 + 10, iy - 16, "Рюкзак", 0xc0c8d4, 1);
     for (int r = 0; r < 3; r++) for (int i = 0; i < 9; i++) slot_click(c, &inv[9 + r * 9 + i], x0 + 10 + i * P, iy + r * P, S, 0, lclick, rclick);
@@ -585,7 +611,7 @@ static int menu_frame(BgxCanvas *c, int lclick, int in_game)
         text_center(c, W / 2, y - 40 * ui, "Пауза", 0xffffff, 3 * ui);
         if (button(c, x, y, bw, bh, "Вернуться в игру", lclick)) r = 1;
         msg(t, sizeof(t), "Дальность: %s", cfg_far ? "дальняя" : "ближняя");
-        if (button(c, x, y + bh + 8, bw, bh, t, lclick)) { cfg_far = !cfg_far; vox_r = cfg_far ? 40.0f : 28.0f; view_far = cfg_far ? 220.0f : 140.0f; }
+        if (button(c, x, y + bh + 8, bw, bh, t, lclick)) { cfg_far = !cfg_far; vox_r = cfg_far ? 26.0f : 20.0f; view_far = cfg_far ? 220.0f : 150.0f; }
         msg(t, sizeof(t), "Угол обзора: %d", cfg_fov);
         if (button(c, x, y + 2 * (bh + 8), bw, bh, t, lclick)) cfg_fov = cfg_fov >= 100 ? 60 : cfg_fov + 10;
         msg(t, sizeof(t), "Чувствительность: %d", cfg_sens);
@@ -683,6 +709,7 @@ static void world_reset(unsigned int seed)
     for (int i = 0; i < NCOLP; i++) if (colpool[i].used) col_free(&colpool[i]);
     for (int i = 0; i < edit_count; i++) bxgl_free(edits[i].cells);
     memset(edits, 0, sizeof(edits)); memset(edit_hash, 0, sizeof(edit_hash)); edit_count = 0;
+    memset(&fn_in, 0, sizeof(fn_in)); memset(&fn_fuel, 0, sizeof(fn_fuel)); memset(&fn_out, 0, sizeof(fn_out)); fn_burn = fn_cook = 0;
     memset(inv, 0, sizeof(inv)); memset(&held, 0, sizeof(held)); memset(craft, 0, sizeof(craft)); memset(drops, 0, sizeof(drops));
     noise_init(seed); G.valid = 0;
     health = 20; hunger = 20; dead = 0; tod = 0.3f; sel = 0;
@@ -746,7 +773,7 @@ int main(int argc, const char *const *argv)
         else if (starts(argv[i], "pitch=")) opt_pitch = signed_number(argv[i] + 6);
         else return fail("nocubecraft [low|mid|high] [far|near]");
     }
-    vox_r = cfg_far ? 40.0f : 28.0f; view_far = cfg_far ? 220.0f : 140.0f;
+    vox_r = cfg_far ? 26.0f : 20.0f; view_far = cfg_far ? 220.0f : 150.0f;
     if (nc_open(target_w)) return fail("nocubecraft: this display has no graphics mode or not enough memory");
     BgxCanvas *screen = bxgl_canvas();
     view_w = bxgl_width(); view_h = bxgl_height();
@@ -755,7 +782,7 @@ int main(int argc, const char *const *argv)
     qv = bxgl_alloc(sizeof(Vert) * 4 * MAXQ); sq = bxgl_alloc(sizeof(Vert) * 4 * MAXQ); tv = bxgl_alloc(sizeof(Vert) * 3 * MAXT); st = bxgl_alloc(sizeof(Vert) * 3 * MAXT);
     qtex = bxgl_alloc(MAXQ); ttex = bxgl_alloc(MAXT);
     if (!colpool || !qv || !sq || !tv || !st || !qtex || !ttex) return fail("nocubecraft: not enough memory");
-    shapes_init(); textures_init(); sprites_init(); snd_init(); save_locate();
+    shapes_init(); lists_init(); textures_init(); sprites_init(); snd_init(); save_locate();
     glEnable(GL_DEPTH_TEST); glEnable(GL_CULL_FACE); glEnable(GL_FOG); glFogi(GL_FOG_MODE, GL_LINEAR);
     glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY); glEnableClientState(GL_TEXTURE_COORD_ARRAY);
     glViewport(0, 0, view_w, view_h);
@@ -839,12 +866,9 @@ int main(int argc, const char *const *argv)
                     yaw += dt * 0.12f * ((frame / 150) % 2 ? -1 : 1);
                     if (frame % 60 == 0) { float dx = px_ - stuck_x, dz = pz_ - stuck_z; stuck_frames = dx * dx + dz * dz < 1.0f ? stuck_frames + 1 : 0; stuck_x = px_; stuck_z = pz_; if (stuck_frames > 1) { yaw += 1.6f; stuck_frames = 0; } }
                 }
-#ifdef NCC_TRACE
-                if (frame % 10 == 0) { char t[160]; msg(t, sizeof(t), "f %d pos %d %d %d v %d %d g %d w %d hit %d\n", frame, (int)(px_ * 10), (int)(py_ * 10), (int)(pz_ * 10), (int)(vx_ * 10), (int)(vz_ * 10), on_ground, in_water, hits(px_, py_, pz_)); if (write(2, t, strlen(t)) < 0) {} }
-#endif
                 int steps = (int)(dt / 0.04f) + 1;
                 for (int st_ = 0; st_ < steps; st_++) player_update(dt / steps);
-                drops_update(dt);
+                drops_update(dt); furnace_update(dt);
                 pick_block();
                 if (!inv_open && !dead) {
                     int al = lmb, ar = rclick;
@@ -908,11 +932,18 @@ int main(int argc, const char *const *argv)
         if (max_frames && frame >= max_frames) break;
     }
     if (state == PLAY && (!auto_play || save_at_end)) world_save();
+#if defined(BREACH_HOST) && defined(NCC_DUMP)
+    for (int i = 0; i < nvis && i < 60; i++) { char u[160]; msg(u, sizeof(u), "vis %d: y %d cube %d shaped %d dist %d\n", i, (int)vis[i].y, vis[i].s->tri_cube, vis[i].s->tri_shape, (int)sqrtf((vis[i].x - cam_x) * (vis[i].x - cam_x) + (vis[i].z - cam_z) * (vis[i].z - cam_z))); if (write(2, u, strlen(u)) < 0) {} }
+#endif
 #ifdef BREACH_HOST
     {
         double ms = now_ms() - bench_t0;
         int n = frame - bench_from;
         char t[300];
+        msg(t, sizeof(t), "ncc: visible tris per frame: cube %d shaped %d (incl. loading)\n", stat_tri_cube_sum / (stat_frames ? stat_frames : 1), stat_tri_shape_sum / (stat_frames ? stat_frames : 1));
+        if (write(2, t, strlen(t)) < 0) {}
+        msg(t, sizeof(t), "ncc: built %d sections: cube quads %d shaped quads %d shaped tris %d\n", (int)stat_builds, (int)stat_q_cube, (int)stat_q_shape, (int)stat_t_shape);
+        if (write(2, t, strlen(t)) < 0) {}
         msg(t, sizeof(t), "ncc: gen %d us/frame, mesh %d us/frame, sections meshed %d, rows %d\n", (int)(prof_gen * 1000 / n), (int)(prof_mesh * 1000 / n), prof_secs, prof_rows);
         if (write(2, t, strlen(t)) < 0) {}
         if (n > 0) {

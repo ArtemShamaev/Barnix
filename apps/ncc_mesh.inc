@@ -293,12 +293,27 @@ static void shaped_cells(void)
 
 /* ---------------------------------------------------------------- display lists */
 static GLuint tex_name[NTEX];
+/* BXGL keeps few ranges of list names, so names come from one big range in blocks of LBLK; a freed block's lists are emptied */
+#define LBLK 12
+#define NLBLK 7000
+static unsigned int list_origin;
+static unsigned short list_free[NLBLK];
+static int list_nfree;
+static void lists_init(void)
+{
+    list_origin = glGenLists(LBLK * NLBLK);
+    for (int i = 0; i < NLBLK; i++) list_free[i] = (unsigned short)i;
+    list_nfree = NLBLK;
+}
+static int list_alloc(void) { return list_nfree ? (int)(list_origin + list_free[--list_nfree] * LBLK) : 0; }
+static void list_blank(int name, int count) { for (int i = 0; i < count; i++) { glNewList((GLuint)(name + i), GL_COMPILE); glEndList(); } }
 static void gl_drop_lists(Sec *s)
 {
-    if (s->list) glDeleteLists((GLuint)s->list, __builtin_popcount(s->texmask));
+    if (s->list) { list_blank(s->list, __builtin_popcount(s->texmask)); list_free[list_nfree++] = (unsigned short)((s->list - (int)list_origin) / LBLK); }
     s->list = 0; s->texmask = 0;
 }
 static int quad_start[NTEX + 1], tri_start[NTEX + 1];
+static long stat_q_cube, stat_q_shape, stat_t_shape, stat_builds;
 static void sec_build(Col *c, int sxi, int szi, int sy)
 {
     Sec *s = &c->sec[sy][szi * 4 + sxi];
@@ -317,7 +332,9 @@ static void sec_build(Col *c, int sxi, int szi, int sy)
     fill_pad(c->cx * 4 + sxi, sy, c->cz * 4 + szi);
     nq = nt = 0;
     greedy_cubes();
+    int q_cube = nq, t_cube = nt;
     shaped_cells();
+    s->tri_cube = (unsigned short)(q_cube * 2); s->tri_shape = (unsigned short)((nq - q_cube) * 2 + nt - t_cube); stat_q_cube += q_cube; stat_q_shape += nq - q_cube; stat_t_shape += nt - t_cube; stat_builds++;
     gl_drop_lists(s);
     if (!nq && !nt) return;
     int qn[NTEX] = {0}, tn[NTEX] = {0};
@@ -331,7 +348,9 @@ static void sec_build(Col *c, int sxi, int szi, int sy)
     for (int t = 0; t < NTEX; t++) { qpos[t] = quad_start[t]; tpos[t] = tri_start[t]; }
     for (int i = 0; i < nq; i++) { int d = qpos[qtex[i]]++; for (int k = 0; k < 4; k++) sq[d * 4 + k] = qv[i * 4 + k]; }
     for (int i = 0; i < nt; i++) { int d = tpos[ttex[i]]++; for (int k = 0; k < 3; k++) st[d * 3 + k] = tv[i * 3 + k]; }
-    int base = (int)glGenLists(__builtin_popcount(mask)), rank = 0;
+    while (__builtin_popcount(mask) > LBLK) mask &= mask - 1;
+    int base = list_alloc(), rank = 0;
+    if (!base) return;
     s->list = base; s->texmask = mask;
     for (int t = 0; t < NTEX; t++) {
         if (!(mask >> t & 1)) continue;
@@ -373,14 +392,16 @@ static void far_color(float x, float z, float h, float sx, float sz, int level, 
     float j = 0.95f + 0.1f * hash_f((int)x, level, (int)z, 5);
     for (int i = 0; i < 3; i++) rgb[i] *= shade * j;
 }
-#define TN 16
+#define TNMAX 16
 static void tile_build(Tile *t)
 {
-    static Vert row[1][(TN + 1) * 2];
-    static float H[TN + 1][TN + 1];
+    const int TN = t->level == 0 ? 16 : 8;
+    static Vert row[1][(TNMAX + 1) * 2];
+    static float H[TNMAX + 1][TNMAX + 1];
     float size = 16.0f * (1 << t->level), sp = size / TN, x0 = t->tx * size, z0 = t->tz * size;
     for (int j = 0; j <= TN; j++) for (int i = 0; i <= TN; i++) H[j][i] = terrain_h(x0 + i * sp, z0 + j * sp);
-    if (!t->list) t->list = (int)glGenLists(2);
+    if (!t->list) t->list = list_alloc();
+    if (!t->list) return;
     t->tri_list = t->list + 1;
     glNewList((GLuint)t->list, GL_COMPILE);
     for (int j = 0; j < TN; j++) {
@@ -394,14 +415,14 @@ static void tile_build(Tile *t)
             if (h < SEA_M) { float d = clampf((SEA_M - h) / 12, 0, 1); y = SEA_M; rgb[0] = lerpf(0.25f, 0.1f, d); rgb[1] = lerpf(0.5f, 0.28f, d); rgb[2] = lerpf(0.78f, 0.55f, d); }
             put_vert(&row[0][i * 2 + k], x, y, z, 0, 0, rgb[0], rgb[1], rgb[2], 1);
         }
-        static Vert strip[(TN + 1) * 2];
+        static Vert strip[(TNMAX + 1) * 2];
         for (int i = 0; i <= TN; i++) { strip[i * 2] = row[0][i * 2 + 1]; strip[i * 2 + 1] = row[0][i * 2]; }
         glVertexPointer(3, GL_FLOAT, sizeof(Vert), &strip[0].x); glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(Vert), &strip[0].r);
         glDrawArrays(GL_QUAD_STRIP, 0, (TN + 1) * 2);
     }
     {   /* skirts: the four edges hang down so seams to other levels stay closed */
         float drop = sp * 1.2f + 1.5f;
-        static Vert sk[(TN + 1) * 2];
+        static Vert sk[(TNMAX + 1) * 2];
         for (int e = 0; e < 4; e++) {
             for (int i = 0; i <= TN; i++) {
                 int ii = e < 2 ? i : (e == 2 ? 0 : TN), jj = e < 2 ? (e == 0 ? 0 : TN) : i;
@@ -409,7 +430,7 @@ static void tile_build(Tile *t)
                 far_color(x, z, h, 0, 0, t->level, rgb);
                 if (h < SEA_M) { rgb[0] = 0.2f; rgb[1] = 0.4f; rgb[2] = 0.7f; }
                 put_vert(&sk[i * 2], x, y, z, 0, 0, rgb[0], rgb[1], rgb[2], 1);
-                put_vert(&sk[i * 2 + 1], x, y - drop, z, 0, 0, rgb[0] * 0.8f, rgb[1] * 0.8f, rgb[2] * 0.8f, 1);
+                put_vert(&sk[i * 2 + 1], x, (h < SEA_M ? h : y) - drop, z, 0, 0, rgb[0] * 0.8f, rgb[1] * 0.8f, rgb[2] * 0.8f, 1);
             }
             glVertexPointer(3, GL_FLOAT, sizeof(Vert), &sk[0].x); glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(Vert), &sk[0].r);
             glDrawArrays(GL_QUAD_STRIP, 0, (TN + 1) * 2);
@@ -494,18 +515,23 @@ typedef struct { const Sec *s; float x, y, z; } Vis;
 static Vis vis[MAXVIS];
 static int nvis;
 static float view_far = 200, vox_r = 40;
-static int stat_tiles, stat_secs;
+static int cam_under;   /* the camera is below the ground: caves and everything under the surface are drawn */
+/* a section more than 6 m under the natural ground: nothing to see from outside, so it is neither drawn nor meshed */
+static int sec_hidden(const Col *c, int k, int sy) { return !cam_under && cell_y(sy * 16 + 16) < c->gmin[k] - 6; }
+static int stat_tiles, stat_secs, stat_tri_cube, stat_tri_shape, stat_tri_cube_sum, stat_tri_shape_sum, stat_frames;
 static int is_voxel(int cx, int cz)
 {
     float dx = cx * 16 + 8 - fcx, dz = cz * 16 + 8 - fcz;
-    return dx * dx + dz * dz < vox_r * vox_r;
+    if (dx * dx + dz * dz >= vox_r * vox_r) return 0;
+    const Col *c = col_find(cx, cz);
+    return c && c->ready;
 }
 static void draw_tile_tree(int level, int tx, int tz)
 {
     float size = 16.0f * (1 << level), cx = (tx + 0.5f) * size, cz = (tz + 0.5f) * size, dx = cx - fcx, dz = cz - fcz, d = sqrtf(dx * dx + dz * dz);
     float rad = size * 0.72f;
     if (d - rad > view_far) return;
-    if (d > rad) for (int p = 0; p < 4; p++) if (fr[p][0] * cx + fr[p][2] * cz + fr[p][1] * (fcy - 20) + fr[p][3] < -rad - 80) return;
+    if (d > rad) for (int p = 0; p < 4; p++) if (fr[p][0] * cx + fr[p][2] * cz + fr[p][1] * (fcy - 20) + fr[p][3] < -rad - 40) return;
     if (level == 0) {
         if (is_voxel(tx, tz)) return;
     } else if (d < 2.0f * size) {
@@ -527,7 +553,7 @@ static void draw_terrain(float aspect_unused)
     int n = 0;
     for (int i = 0; i < NCOLP; i++) {
         Col *c = &colpool[i];
-        if (!c->used || !c->done) continue;
+        if (!c->used || !c->ready) continue;
         if (!is_voxel(c->cx, c->cz)) continue;
         float dx = c->cx * 16 + 8 - fcx, dz = c->cz * 16 + 8 - fcz, d = dx * dx + dz * dz;
         int k = n++;
@@ -540,15 +566,20 @@ static void draw_terrain(float aspect_unused)
         if (!box_visible(c->cx * 16.0f, WORLD_BOTTOM + c->lo * 4.0f, c->cz * 16.0f, 16, (c->hi - c->lo + 1) * 4.0f, 16)) continue;
         for (int sy = c->hi; sy >= c->lo; sy--) for (int k = 0; k < 16; k++) {
             const Sec *s = &c->sec[sy][k];
-            if (!s->list) continue;
+            if (!s->list || sec_hidden(c, k, sy)) continue;
             float x = c->cx * 16.0f + (k & 3) * 4, y = WORLD_BOTTOM + sy * 4.0f, z = c->cz * 16.0f + (k >> 2) * 4;
             if (nvis < MAXVIS && box_visible(x, y, z, 4, 4, 4)) { vis[nvis].s = s; vis[nvis].x = x; vis[nvis].y = y; vis[nvis].z = z; nvis++; }
         }
     }
-    stat_secs = nvis;
+    stat_secs = nvis; stat_tri_cube = stat_tri_shape = 0;
+    for (int i = 0; i < nvis; i++) { stat_tri_cube += vis[i].s->tri_cube; stat_tri_shape += vis[i].s->tri_shape; }
+    stat_tri_cube_sum += stat_tri_cube; stat_tri_shape_sum += stat_tri_shape; stat_frames++;
     glEnable(GL_TEXTURE_2D);
     for (int t = 0; t < NTEX; t++) {
         if (t == TX_WATER) continue;
+#ifdef NO_LEAVES
+        if (t == TX_LEAVES) continue;
+#endif
         glBindTexture(GL_TEXTURE_2D, tex_name[t]);
         for (int i = 0; i < nvis; i++) {
             const Sec *s = vis[i].s;
@@ -563,7 +594,9 @@ static void draw_terrain(float aspect_unused)
     glDisable(GL_CULL_FACE);
     int rl = 3;   /* roots: 128 m tiles around the camera */
     int rs = 128, rtx = (int)floorf(fcx / rs), rtz = (int)floorf(fcz / rs);
+#ifndef NO_TILES
     for (int dz = -2; dz <= 2; dz++) for (int dx = -2; dx <= 2; dx++) draw_tile_tree(rl, rtx + dx, rtz + dz);
+#endif
     glEnable(GL_CULL_FACE);
     /* water last, blended */
     glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, tex_name[TX_WATER]);

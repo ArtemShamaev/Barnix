@@ -350,13 +350,14 @@ static void gen_section(int cx, int cz, int sx, int sz, int sy, blk *out)
 }
 
 /* ---------------------------------------------------------------- columns and sections */
-typedef struct { blk *cells; blk uni; unsigned char gen, dirty, edited, fake; unsigned int texmask; int list; } Sec;
+typedef struct { blk *cells; blk uni; unsigned char gen, dirty, edited, fake; unsigned short tri_cube, tri_shape; unsigned int texmask; int list; } Sec;
 typedef struct Col {
     int cx, cz, stamp;
-    unsigned char used, done, lo, hi;
+    unsigned char used, done, ready, lo, hi;
     int next_sy;
     unsigned char tint[17][17][3];            /* foliage colour at 1 m points, x 170 */
     short cor[65][65];                        /* natural ground height at 25 cm points, 1/128 m */
+    float gmin[16];                           /* lowest natural ground under each 4 m x 4 m section footprint */
     unsigned short top[4096];                 /* highest cell that blocks the sky (+1), per cell column */
     Sec sec[NSY][16];
 } Col;
@@ -464,6 +465,11 @@ static Col *col_create(int cx, int cz)
         float t[3], *l = &G.lat[j][i].t;
         foliage_tint(l[0], l[1], G.lat[j][i].h, t);
         for (int k = 0; k < 3; k++) c->tint[j][i][k] = (unsigned char)clampf(t[k] * 170, 0, 255);
+    }
+    for (int k = 0; k < 16; k++) {
+        float m = 1e9f;
+        for (int j = 0; j <= 16; j += 4) for (int i = 0; i <= 16; i += 4) { float h = G.cor[(k >> 2) * 16 + j][(k & 3) * 16 + i]; if (h < m) m = h; }
+        c->gmin[k] = m;
     }
     int lo = (int)floorf((G.hmin - 8 - WORLD_BOTTOM) / 4), hi = (int)floorf((G.hmax + 14 - WORLD_BOTTOM) / 4), sea = (int)floorf((SEA_M - WORLD_BOTTOM) / 4);
     if (hi < sea) hi = sea;
