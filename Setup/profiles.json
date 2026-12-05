@@ -72,7 +72,8 @@
         "snake",
         "pong",
         "paint",
-        "barnocraft"
+        "barnocraft",
+        "nocubecraft"
       ],
       "examples": [
         "hello.elf",
