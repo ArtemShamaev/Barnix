@@ -39,7 +39,7 @@ void mouse_motion(int *dx,int *dy) {
 void mouse_pointer(BarnixPointer *out) {
     if(out){out->mouse=ps2_mouse_state;out->wheel=wheel_total;out->horizontal=horizontal_total;}
 }
-int mouse_source(unsigned int source,int connected,int dx,int dy,unsigned int buttons,int wheel,int horizontal) {
+int mouse_source_ex(unsigned int source,int connected,int dx,int dy,unsigned int buttons,int wheel,int horizontal,int accel) {
     if(source>=96)return 0;
     source_present[source]=!!connected;source_buttons[source]=connected?(buttons&31):0;
     unsigned int all_buttons=0;int available=0;
@@ -55,7 +55,7 @@ int mouse_source(unsigned int source,int connected,int dx,int dy,unsigned int bu
     /* The visible pointer (not the raw motion games read) is accelerated: 2x for slow movement up to 5x for a quick flick,
      * because the logical 640x400 plane is stretched over the whole screen and a real mouse felt slow. The key-mouse keeps its own speed. */
     int pdx=dx,pdy=dy;
-    if(source!=95){
+    if(accel&&source!=95){
         static int rest_x,rest_y;
         int ax=dx<0?-dx:dx,ay=dy<0?-dy:dy;
         int vx=dx*(16+(ax>24?24:ax))+rest_x,vy=dy*(16+(ay>24?24:ay))+rest_y;
@@ -73,6 +73,10 @@ int mouse_source(unsigned int source,int connected,int dx,int dy,unsigned int bu
     ps2_mouse_state.available=available;
     if(changed)ps2_mouse_state.sequence++;
     return changed;
+}
+/* Relative sources are accelerated; absolute ones (tablets) pass the exact delta to the reported point. */
+int mouse_source(unsigned int source,int connected,int dx,int dy,unsigned int buttons,int wheel,int horizontal) {
+    return mouse_source_ex(source,connected,dx,dy,buttons,wheel,horizontal,1);
 }
 int mouse_relative(int dx,int dy,unsigned int buttons) {
     return mouse_source(0,1,dx,dy,buttons&7,0,0);

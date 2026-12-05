@@ -18,6 +18,9 @@ void mouse_pointer(BarnixPointer *state);
 void mouse_motion(int *dx, int *dy);
 int mouse_source(unsigned int source, int connected, int dx, int dy,
                  unsigned int buttons, int wheel, int horizontal);
+/* accel=0 moves the pointer by exactly dx,dy (absolute devices). */
+int mouse_source_ex(unsigned int source, int connected, int dx, int dy,
+                    unsigned int buttons, int wheel, int horizontal, int accel);
 int mouse_usb_report(const unsigned char *report, unsigned int length);
 int mouse_relative(int dx,int dy,unsigned int buttons);
 void mouse_ps2_set_id(unsigned char id);

@@ -79,12 +79,12 @@ int hid_mouse_report(HidMouse *m,unsigned int source,const unsigned char *p,unsi
     int matched=0;
     for(unsigned int i=0;i<m->count;i++){HidMouseField *f=&m->fields[i];if(f->id==id){matched=1;if(f->bit+f->size>length*8)return 0;}}
     if(!matched)return 0;
-    BarnixMouse current;mouse_get(&current);int dx=0,dy=0,wheel=0,pan=0;unsigned int buttons=m->buttons;
+    BarnixMouse current;mouse_get(&current);int dx=0,dy=0,wheel=0,pan=0,tab=0;unsigned int buttons=m->buttons;
     for(unsigned int i=0;i<m->count;i++){HidMouseField *f=&m->fields[i];if(f->id!=id)continue;int v=value_at(p,f);
         if(f->kind>=11&&f->kind<=15){unsigned int bit=1U<<(f->kind-11);if(v)buttons|=bit;else buttons&=~bit;}
-        else if(f->kind==1)dx=f->relative?v:absolute(v,f->minimum,f->maximum,640)-current.x;
-        else if(f->kind==2)dy=f->relative?v:absolute(v,f->minimum,f->maximum,400)-current.y;
+        else if(f->kind==1){if(f->relative)dx=v;else{dx=absolute(v,f->minimum,f->maximum,640)-current.x;tab=1;}}
+        else if(f->kind==2){if(f->relative)dy=v;else{dy=absolute(v,f->minimum,f->maximum,400)-current.y;tab=1;}}
         else if(f->kind==3)wheel=v;else if(f->kind==4)pan=v;
     }
-    m->buttons=buttons;return mouse_source(source,1,dx,dy,buttons,wheel,pan);
+    m->buttons=buttons;return mouse_source_ex(source,1,dx,dy,buttons,wheel,pan,!tab);
 }

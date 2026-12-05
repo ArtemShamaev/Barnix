@@ -13,7 +13,7 @@ int main(void){
  HidMouse m;assert(!hid_mouse_descriptor(&m,descriptor,sizeof(descriptor)));mouse_reset();
  unsigned char report[]={7,0x19,10,0,0xfb,0xff,1,0xff};
  assert(hid_mouse_report(&m,1,report,sizeof(report)));BarnixPointer p;mouse_pointer(&p);
- assert(p.mouse.x==330&&p.mouse.y==195&&p.mouse.buttons==0x19&&p.wheel==1&&p.horizontal==-1);
+ assert(p.mouse.x==352&&p.mouse.y==187&&p.mouse.buttons==0x19&&p.wheel==1&&p.horizontal==-1);
  unsigned int sequence=p.mouse.sequence;
  assert(!hid_mouse_report(&m,1,report,3));mouse_pointer(&p);assert(p.mouse.sequence==sequence);
  report[0]=8;assert(!hid_mouse_report(&m,1,report,sizeof(report)));
@@ -29,6 +29,12 @@ int main(void){
  const unsigned char corner[]={0xff,0x7f,0,0};
  assert(hid_mouse_report(&m,1,corner,sizeof(corner)));mouse_pointer(&p);
  assert(p.mouse.x==639&&p.mouse.y==0);
+ /* Absolute reports land exactly on the scaled point, from any previous position (no acceleration). */
+ const unsigned char mid[]={0,0x40,0,0x20},mid2[]={0xff,0x1f,0,0x60};
+ assert(hid_mouse_report(&m,1,mid,sizeof(mid)));mouse_pointer(&p);
+ assert(p.mouse.x==319&&p.mouse.y==99);
+ assert(hid_mouse_report(&m,1,mid2,sizeof(mid2)));mouse_pointer(&p);
+ assert(p.mouse.x==159&&p.mouse.y==299);
  /* Buttons and motion in distinct reports must not release each other. */
  const unsigned char split[]={0x05,1,0x09,2,0xa1,1,0x85,1,
    0x05,9,0x19,1,0x29,5,0x15,0,0x25,1,0x75,1,0x95,5,0x81,2,
@@ -37,7 +43,7 @@ int main(void){
  assert(!hid_mouse_descriptor(&m,split,sizeof(split)));mouse_reset();
  const unsigned char press[]={1,0x11},motion[]={2,3,0xfd},release[]={1,0};
  hid_mouse_report(&m,1,press,sizeof(press));hid_mouse_report(&m,1,motion,sizeof(motion));
- mouse_pointer(&p);assert(p.mouse.buttons==0x11&&p.mouse.x==323&&p.mouse.y==197);
+ mouse_pointer(&p);assert(p.mouse.buttons==0x11&&p.mouse.x==327&&p.mouse.y==193);
  hid_mouse_report(&m,1,release,sizeof(release));mouse_pointer(&p);assert(!p.mouse.buttons);
  /* Signed axes may start at an arbitrary bit, including a 12-bit field. */
  const unsigned char packed[]={0x05,1,0x09,2,0xa1,1,0x75,1,0x95,1,0x81,1,
@@ -45,6 +51,6 @@ int main(void){
  assert(!hid_mouse_descriptor(&m,packed,sizeof(packed)));mouse_reset();
  unsigned int bits=(0xffdU<<1)|(5U<<13);unsigned char unaligned[]={bits,bits>>8,bits>>16,bits>>24};
  hid_mouse_report(&m,1,unaligned,sizeof(unaligned));mouse_pointer(&p);
- assert(p.mouse.x==317&&p.mouse.y==205);
+ assert(p.mouse.x==314&&p.mouse.y==212);
  puts("HID: report IDs, 16-bit axes, five buttons, wheel, pan, truncation and independent devices passed");
 }
