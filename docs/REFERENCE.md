@@ -50,7 +50,7 @@ make run      # ISO plus a persistent ATA ext2 disk
 ## Filesystems: ext4 and FAT32
 
 `format DRIVE`, Barnix Setup and `make img` now create **ext4** volumes
-(1 KiB blocks, up to 5 GiB). The driver also mounts ext4 made by Linux:
+(1 or 4 KiB blocks, up to 2.005 TB). The driver also mounts ext4 made by Linux:
 
 - Understood features: `filetype`, `sparse_super`, `large_file`, `huge_file`,
   `dir_nlink`, `extra_isize`, `extents`, `flex_bg`, `dir_index`, `resize_inode`,
@@ -100,19 +100,18 @@ loads the bundled ext2 filesystem from the CD/DVD into a writable RAM disk.
 Supported profile:
 
 - Raw filesystem at byte zero or the first Linux primary MBR partition,
-  1 KiB blocks, up to **5 GiB (5,242,880 blocks)** across at most 640 block groups.
+  1 or 4 KiB blocks, up to **2.005 TB** across at most 15,000 block groups.
   A bounded block cache replaces the old whole-volume RAM copy.
 - Ext2 revision 0 or 1; 128-byte or 256-byte inodes.
-- Optional `filetype`, `sparse_super`, and `large_file` feature flags.
-  Other features, including journaling, extents, resize_inode, extended
-  attributes and directory indexing, are not supported by this driver.
-- Regular files up to **268 KiB (274432 bytes)**, using 12 direct blocks and
-  one singly indirect block. Binary reads, sparse-file holes, copying, appending,
-  truncation and removal are supported. Double/triple indirect blocks, symlinks,
-  extended attributes and special inode flags are not supported.
-- Directories can use up to 12 direct blocks; navigation uses `cd name`,
+- Optional `filetype`, `sparse_super`, `large_file`, extents, `flex_bg`, and
+  other feature flags listed in the driver; metadata checksums and 64-bit
+  block addresses remain unsupported.
+- Regular files up to **1 GiB**, using direct and indirect block maps or extents.
+  Binary reads, sparse-file holes, copying, appending, truncation, removal,
+  and symbolic links are supported.
+- Directories can use direct and singly indirect blocks; navigation uses `cd name`,
   `cd ..`, and `cd /`. Bssh supports quoted names, including spaces.
-- New names are limited to 23 characters. Existing longer names can be listed.
+- New names are limited to 255 bytes.
 - The default image has 256 inodes, of which ext2 reserves 10 and `lost+found`
   occupies one: 245 are available before importing programs, fewer after importing `/bin`, configuration and example executables. Existing compatible images retain
   their files and gain the larger per-file limit without reformatting.
@@ -514,7 +513,7 @@ registered in `disks/registry.json` and included on subsequent starts through
 all `make run*` targets. This does not hot-plug disks into a running VM.
 Existing images are never overwritten by `make img`. Names may contain ASCII
 letters, digits, dots, underscores and hyphens; `make img NAME=work` also works.
-Use `SIZE_MIB=2..5120` to choose a new image size; the default remains 2 MiB.
+Use `SIZE_MIB=2..1912117` to choose a new image size; the default remains 2 MiB.
 
 Inside Barnix:
 
@@ -533,11 +532,11 @@ mount disk2 /data
 ```
 
 `format DRIVE` replaces the drive's filesystem with an empty ext2 volume sized
-to the device, capped at **5 GiB**. It accepts IDE, USB, SATA/AHCI, NVMe,
+to the device, capped at **2.005 TB**. It accepts IDE, USB, SATA/AHCI, NVMe,
 VirtIO and RAM devices, requires at least 2 MiB, and
 refuses a drive mounted anywhere (including through an alias). Unmount it first.
 Formatting starts at byte zero, replacing any partition table. Bytes beyond the
-5 GiB volume are left untouched; this is not secure erasure. A tiny final block
+formatted volume are left untouched; this is not secure erasure. A tiny final block
 group may be omitted when its metadata would not fit.
 `mount` never formats automatically. Mounting in a directory preserves the
 root filesystem and `/bin`; paths, `..`, nested mounts and file copies across
@@ -564,7 +563,7 @@ a FAT32 EFI System Partition with `EFI/BOOT/BOOTX64.EFI`.
 `make run-setup` launches Legacy; `make run-setup FIRMWARE=efi` launches UEFI
 using OVMF. They use separate sparse `Setup/target.img` and
 `Setup/target-efi.img` destinations, created only when absent. The new targets
-hold a 5 GiB ext2 volume plus the 65 MiB boot area.
+hold the selected ext2 volume plus the 65 MiB boot area.
 `make run-setup-gcc FIRMWARE=efi` builds and boots the GCC-enabled UEFI LiveCD
 with 2 GiB RAM. At the welcome screen, Esc opens the Live shell, where `gcc`
 and `g++` run directly. In the installer, select the GCC C/C++ component to
@@ -603,7 +602,7 @@ firmware-assigned BARs below 4 GiB. Drivers poll
 for completion; PCI controller hotplug, RAID, ATAPI storage, GPT partition
 selection and USB hubs on UHCI/OHCI/EHCI are not implemented. Physical capacities use
 64-bit counters for IDE/PCI disks; the block API addresses the first 2 TiB, and
-the ext2 volume limit is 5 GiB. The per-file limit remains 268 KiB.
+the ext2 volume limit is 2.005 TB. The per-file limit is 1 GiB.
 
 Examples with an existing image:
 
@@ -745,7 +744,7 @@ Replace `/dev/sdb1` with exactly one disk or partition. This erases its existing
 filesystem, creates Barnix-compatible ext2, and mounts it immediately at
 `/mnt/barnix-sdb1`. The user who invoked `sudo` owns the mounted filesystem root
 and can copy files there. A whole disk such as `/dev/sdb` is formatted without a
-partition table. The filesystem uses at most 5 GiB, Barnix's current limit;
+partition table. The filesystem uses at most 2.005 TB, Barnix's current limit;
 remaining space on larger targets is not included in the filesystem.
 
 Mounted devices, swap, active storage mappings and read-only devices are rejected,

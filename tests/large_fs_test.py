@@ -2,7 +2,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-with tempfile.TemporaryDirectory(prefix='barnix-5g-') as temporary:
+with tempfile.TemporaryDirectory(prefix='barnix-8g-') as temporary:
     disk = Path(temporary) / 'large.img'
     with disk.open('wb') as stream:
         stream.truncate(8 * 1024**3)
@@ -12,6 +12,4 @@ with tempfile.TemporaryDirectory(prefix='barnix-5g-') as temporary:
     assert result.stdout == 'updated'
     with disk.open('rb') as stream:
         stream.seek(1028)
-        assert int.from_bytes(stream.read(4), 'little') == 5 * 1024 * 1024
-        stream.seek(5 * 1024**3)
-        assert stream.read(4096) == bytes(4096)
+        assert int.from_bytes(stream.read(4), 'little') == 2 * 1024 * 1024

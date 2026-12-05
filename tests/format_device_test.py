@@ -25,7 +25,7 @@ class FormatTests(unittest.TestCase):
         return formatter.inspect_device(Path('/dev/testdisk'), self.inventory)
 
     def test_size_and_busy_descendants(self):
-        self.assertEqual(self.inspect()[0], 5 * 1024 * 1024)
+        self.assertEqual(self.inspect()[0], 16 * 1024 * 1024)
         child = dict(self.target, path='/dev/testdisk1', pkname='/dev/testdisk', type='part', mountpoints=['/'])
         self.inventory['blockdevices'].append(child)
         with self.assertRaisesRegex(ValueError, 'mounted'):
@@ -84,7 +84,8 @@ class FormatTests(unittest.TestCase):
             calls = self.flow(work)
         self.assertEqual([c[0] for c in calls], ['lsblk', 'lsblk', 'wipefs', 'mke2fs', 'mount'])
         mkfs = calls[3]
-        self.assertEqual(mkfs[-2:], ['/dev/testdisk', str(5 * 1024 * 1024)])
+        self.assertEqual(mkfs[-2:], ['/dev/testdisk', str(4 * 1024 * 1024)])
+        self.assertEqual(mkfs[mkfs.index('-b') + 1], '4096')
         self.assertIn('none,filetype,sparse_super,extent,huge_file,dir_nlink', mkfs)
         self.assertEqual(mkfs[mkfs.index('-t') + 1], 'ext4')
         self.assertNotIn('-q', mkfs)

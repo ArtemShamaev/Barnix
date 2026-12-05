@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix='barnix-images-') as tmp:
     subprocess.run([*command, 'backup.img'], cwd=root, check=True)
     subprocess.run([*command, 'third', 'SIZE_MIB=5120'], cwd=root, check=True)
     assert (root / 'disks/third.img').stat().st_size == 5 * 1024**3
-    assert subprocess.run([*command, 'invalid', 'SIZE_MIB=5121'], cwd=root, capture_output=True).returncode != 0
+    assert subprocess.run([*command, 'invalid', 'SIZE_MIB=1912118'], cwd=root, capture_output=True).returncode != 0
     assert not (root / 'disks/invalid.img').exists()
     disks = json.loads((root / 'disks/registry.json').read_text())
     assert disks == ['disks/work.img', 'disks/backup.img', 'disks/third.img']

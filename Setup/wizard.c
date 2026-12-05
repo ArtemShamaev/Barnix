@@ -19,6 +19,11 @@
 /* MBR installations boot by BIOS GRUB in the embedding gap and UEFI GRUB in
  * the ESP. GPT installations use UEFI GRUB in the ESP. */
 #define ESP_SECTORS (64U * 2048U)
+#ifdef BARNIX_EFI
+#define INSTALL_MAX_SECTORS FS_UEFI_MAX_SECTORS
+#else
+#define INSTALL_MAX_SECTORS FS_BIOS_MAX_SECTORS
+#endif
 #define SYSTEM_START (PREFIX_SECTORS + ESP_SECTORS)
 #define SETUP_MODULES 6
 #define GCC_MODULE 5
@@ -458,7 +463,7 @@ static int decimal(const char *text,unsigned int *n) {
 static int valid_layout(void) {
     if(partition_validate(&layout)||root_slot<0||root_slot>3)return 0;
     Partition root=layout.entries[root_slot];
-    if(root.type!=0x83||root.size<ROOT_SECTORS||root.size>FS_MAX_BLOCKS*2)return 0;
+    if(root.type!=0x83||root.size<ROOT_SECTORS||root.size>INSTALL_MAX_SECTORS)return 0;
     for(int i=0;i<4;i++)if(layout.entries[i].type&&layout.entries[i].start<2048)return 0;
     if(esp_slot<0||esp_slot>3||layout.entries[esp_slot].type!=0xef||layout.entries[esp_slot].size<ESP_SECTORS)return 0;
     return 1;
@@ -502,7 +507,7 @@ static int choose_layout(void) {
             esp_slot=partition_auto(&layout,ESP_SECTORS,0xef);
             if(esp_slot<0)continue;
             root_slot=partition_auto(&layout,0,0x83);
-            if(root_slot>=0 && layout.entries[root_slot].size>FS_MAX_BLOCKS*2)layout.entries[root_slot].size=FS_MAX_BLOCKS*2;
+            if(root_slot>=0 && layout.entries[root_slot].size>INSTALL_MAX_SECTORS)layout.entries[root_slot].size=INSTALL_MAX_SECTORS;
             if(valid_layout())return 1;
             label(25,18,0x0c,"Insufficient space or free primary slots.");wizard_key();continue;
         }
@@ -713,9 +718,9 @@ static int install_image(const MultibootInfo *info)
     }
     DiskSelection partition = target; partition.offset = layout.entries[root_slot].start;
     partition.sectors = layout.entries[root_slot].size;
-    if (partition.sectors > FS_MAX_BLOCKS * 2) partition.sectors = FS_MAX_BLOCKS * 2;
+    if (partition.sectors > INSTALL_MAX_SECTORS) partition.sectors = INSTALL_MAX_SECTORS;
     disk_restore(partition);
-    progress("Formatting ext4 (up to 5 GiB)", "Форматирование ext4 (до 5 ГиБ)", 45);
+    progress("Formatting ext2 (up to 2 TB)", "Форматирование ext2 (до 2 ТБ)", 45);
     if (fs_format_selected()) return -1;
     progress("Copying and verifying system files", "Копирование и проверка файлов системы", 60);
     if (fs_import_template(payload + PREFIX_SECTORS * 512, ROOT_SECTORS * 512)) return -1;

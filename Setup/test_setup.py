@@ -97,7 +97,7 @@ class Guest:
 
     def key(self, key):
         self.monitor(f'sendkey {key} 1')
-        time.sleep(.06)
+        time.sleep(.10 if X64 else .06)
 
     def type(self, text):
         for c in text:

@@ -4,10 +4,27 @@
 #undef main
 int main(int argc, char **argv)
 {
-    CHECK(argc == 2); disk_stream = fopen(argv[1], "r+b"); CHECK(disk_stream);
+    CHECK(argc == 2 || argc == 3); disk_stream = fopen(argv[1], "r+b"); CHECK(disk_stream);
+    if (argc == 3) {
+        CHECK(!strcmp(argv[2], "boundary"));
+        mock_selection.sectors = FS_UEFI_MAX_SECTORS;
+        CHECK(fs_format_selected() == 0);
+        CHECK(blocks == FS_MAX_BLOCKS && block_bytes == 4096);
+        CHECK(fs_init() == 0);
+        allocation_hint[0] = groups - 1;
+        CHECK(fs_write("end-of-volume", "2TB", 3) == 0);
+        int n = lookup_path("end-of-volume"); CHECK(n > 0);
+        CHECK(file_block(inode(n), 0) > 480000000U);
+        CHECK(fs_init() == 0);
+        char data[4] = {0};
+        CHECK(fs_read("end-of-volume", 0, data, 3) == 3 && !memcmp(data, "2TB", 3));
+        CHECK(fs_sync() == 0 && fclose(disk_stream) == 0);
+        puts("2 TB boundary format, end-of-volume write and remount passed");
+        return 0;
+    }
     mock_selection.sectors = 8U * 1024U * 1024U * 2U;
     CHECK(fs_format_selected() == 0);
-    CHECK(blocks == FS_MAX_BLOCKS && groups == 640);
+    CHECK(blocks == 2U * 1024U * 1024U && groups == 64 && block_bytes == 4096);
     CHECK(fs_init() == 0);
     unsigned int initial_free = get32(SB + 12);
     static char contents[FS_MAX_EXECUTABLE_SIZE], result[FS_MAX_EXECUTABLE_SIZE];
@@ -16,7 +33,7 @@ int main(int argc, char **argv)
     allocation_hint[0] = groups - 1;
     CHECK(fs_write("far", contents, sizeof(contents)) == 0);
     int n = lookup_path("far"); CHECK(n > 0);
-    CHECK(file_block(inode(n), 0) > 4U * 1024U * 1024U);
+    CHECK(file_block(inode(n), 0) > 1024U * 1024U);
     CHECK(fs_init() == 0);
     CHECK(fs_read("far", 0, result, sizeof(result)) == sizeof(result));
     CHECK(!memcmp(contents, result, sizeof(result)));
@@ -39,6 +56,6 @@ int main(int argc, char **argv)
     CHECK(fs_read("/many/f159", 0, result, 7) == 7 && !memcmp(result, "updated", 7));
     CHECK(get32(SB + 12) < initial_free);
     CHECK(fs_sync() == 0); CHECK(fclose(disk_stream) == 0);
-    puts("1 GiB files, 5 GiB ext2, high block addresses and multiple inode groups passed");
+    puts("1 GiB files, 8 GiB ext2, high block addresses and multiple inode groups passed");
     return 0;
 }

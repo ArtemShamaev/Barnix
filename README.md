@@ -17,7 +17,7 @@ Linux-программы i386. У неё есть оконная среда Happ
 
 - **Ядро**: защищённый режим, ring 3, многоядерность (SMP), загрузка через GRUB
   в Legacy BIOS и UEFI.
-- **Диски**: ext4 и ext2 (до 5 ГиБ, блоки по 1 КиБ), FAT32 для флешек, IDE, SATA/AHCI, NVMe, VirtIO, USB-флешки,
+- **Диски**: ext4 и ext2 (до 2 ТБ + 5 ГБ, блоки по 1 или 4 КиБ), FAT32 для флешек, IDE, SATA/AHCI, NVMe, VirtIO, USB-флешки,
   разделы MBR/GPT; Barnix Setup создаёт GPT в UEFI при стирании диска.
 - **Устройства**: USB (UHCI/OHCI/EHCI/xHCI, хабы, клавиатура и мышь),
   звук (Intel HD Audio, PC speaker), графика VBE/GOP.

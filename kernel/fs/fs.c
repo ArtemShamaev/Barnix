@@ -38,16 +38,15 @@ int engine_symlink(const char *target, const char *name);
 #include "barnix.h"
 #include "disk.h"
 
-/* Ext2, multiple block groups, 1 KiB blocks. All offsets are on-disk byte offsets.
+/* Ext2, multiple block groups, 1 KiB and 4 KiB blocks. All offsets are on-disk byte offsets.
  * No C struct layout is serialized. The previous private format is not mounted.
  */
-#define BLOCK_SIZE 1024U
+#define BLOCK_SIZE 1024U /* Setup import template */
+#define MAX_BLOCK_SIZE 4096U
 #define MAX_BLOCKS FS_MAX_BLOCKS
-#define MAX_GROUPS 640U
+#define MAX_GROUPS 15000U
 #define SMALL_FILE_LIMIT (16U * 1024U * 1024U)
 #define COPY_SCRATCH_LIMIT FS_MAX_EXECUTABLE_SIZE
-#define CACHE_BLOCKS_SMALL (SMALL_FILE_LIMIT / BLOCK_SIZE + 1024U)
-#define CACHE_BLOCKS_LARGE (FS_MAX_EXECUTABLE_SIZE / BLOCK_SIZE + 1024U)
 #define WRITE_TRANSACTION_LIMIT (32U * 1024U * 1024U)
 #define READ_TRANSACTION_LIMIT (8U * 1024U * 1024U)
 #define CACHE_HASH 131072U
@@ -67,14 +66,17 @@ int engine_symlink(const char *target, const char *name);
 
 /* Pin a transaction in memory. Reserve outside the kernel load arena;
  * hash lookups keep large sequential reads/writes linear in file size. */
-static unsigned char superblock[BLOCK_SIZE], descriptors[MAX_GROUPS * 32];
-static unsigned char saved_super[BLOCK_SIZE], saved_descriptors[MAX_GROUPS * 32];
+static unsigned char superblock[1024], descriptors[((MAX_GROUPS * 32 + 4095) / 4096) * 4096];
+static unsigned char saved_super[1024], saved_descriptors[((MAX_GROUPS * 32 + 4095) / 4096) * 4096];
 /* fresh: newly allocated, never read; its disk content is unknown, so every
  * sector is written on commit. */
-typedef struct { unsigned int block, fresh; unsigned char data[BLOCK_SIZE], before[BLOCK_SIZE]; } FsCache;
+typedef struct { unsigned int block, fresh; unsigned char *data, *before; } FsCache;
 static FsCache *cache;
+static unsigned char *cache_storage;
 static char *file_scratch;
 static unsigned int cache_capacity, scratch_capacity;
+static unsigned int block_bytes = 1024, block_sectors = 2, indirect_entries = 256, first_data_block = 1;
+static unsigned int allocated_block_bytes;
 static unsigned int cache_hash[CACHE_HASH];
 static unsigned int cache_stamp[CACHE_HASH], cache_epoch;
 #ifdef BARNIX_FS_HOST
@@ -85,6 +87,7 @@ static void *fs_reserve(unsigned int bytes) { return malloc(bytes); }
 static void *fs_reserve(unsigned int bytes) { return memory_kernel_alloc(bytes); }
 #endif
 static int fs_buffers_init(void) {
+    if (allocated_block_bytes != block_bytes) cache = NULL;
     if (!cache) {
 #ifdef BARNIX_FS_HOST
         int large = 0;
@@ -93,23 +96,29 @@ static int fs_buffers_init(void) {
          * uses the full ext2 limit only when the VM has at least ~1.5 GiB free. */
         int large = memory_available() >= 0x60000000U;
 #endif
-        cache_capacity = large ? CACHE_BLOCKS_LARGE : CACHE_BLOCKS_SMALL;
+        cache_capacity = (large ? FS_MAX_EXECUTABLE_SIZE : SMALL_FILE_LIMIT) / block_bytes + 1024U;
         scratch_capacity = large ? COPY_SCRATCH_LIMIT : SMALL_FILE_LIMIT;
         cache = fs_reserve(sizeof(*cache) * cache_capacity);
+        cache_storage = fs_reserve(cache_capacity * block_bytes * 2U);
+        if (cache && cache_storage) for (unsigned int i = 0; i < cache_capacity; i++) {
+            cache[i].data = cache_storage + i * block_bytes * 2U;
+            cache[i].before = cache[i].data + block_bytes;
+        }
+        allocated_block_bytes = block_bytes;
     }
     if (!file_scratch) file_scratch = fs_reserve(scratch_capacity);
-    return cache && file_scratch ? 0 : -1;
+    return cache && cache_storage && file_scratch ? 0 : -1;
 }
 static unsigned int fs_write_transaction_limit(void)
 {
-    unsigned int limit = (cache_capacity / 2) * BLOCK_SIZE;
+    unsigned int limit = (cache_capacity / 2) * block_bytes;
     return limit < WRITE_TRANSACTION_LIMIT ? limit : WRITE_TRANSACTION_LIMIT;
 }
 static unsigned int cache_count;
 static int cache_error;
 static int bulk_filesystem_updates;
 static unsigned char disk_write_batch[DISK_MAX_WRITE_SECTORS * DISK_SECTOR_SIZE] __attribute__((aligned(4096)));
-static unsigned char failed_block[BLOCK_SIZE];
+static unsigned char failed_block[MAX_BLOCK_SIZE];
 static unsigned int blocks, inode_count, inode_size, first_inode;
 static unsigned int groups, blocks_per_group, inodes_per_group, descriptor_blocks;
 static unsigned int block_bitmap, inode_bitmap, inode_table, table_blocks;
@@ -135,7 +144,7 @@ static void cache_reset(void)
  * made around this cache (format, fdisk, raw access), drops it. */
 #define CLEAN_SLOTS 8192U
 static unsigned int *clean_tag;            /* block + 1, or 0 */
-static unsigned char (*clean_data)[BLOCK_SIZE];
+static unsigned char *clean_data;
 static int clean_active, clean_unavailable;
 static DiskSelection clean_owner;
 static unsigned int clean_writes;          /* disk_writes the cache has seen */
@@ -144,7 +153,7 @@ static void clean_reset(int active)
     clean_active = 0;
     if (active && !clean_tag && !clean_unavailable) {
         clean_tag = fs_reserve(CLEAN_SLOTS * sizeof(*clean_tag));
-        clean_data = fs_reserve(CLEAN_SLOTS * BLOCK_SIZE);
+        clean_data = fs_reserve(CLEAN_SLOTS * MAX_BLOCK_SIZE);
         if (!clean_data) { clean_tag = NULL; clean_unavailable = 1; }
     }
     if (!clean_tag) return;
@@ -166,7 +175,7 @@ static void clean_store(unsigned int n, const unsigned char *data, int only_if_p
     unsigned int slot = n % CLEAN_SLOTS;
     if (only_if_present && clean_tag[slot] != n + 1) return;
     clean_tag[slot] = n + 1;
-    memcpy(clean_data[slot], data, BLOCK_SIZE);
+    memcpy(clean_data + slot * MAX_BLOCK_SIZE, data, block_bytes);
 }
 static unsigned char *cached_block(unsigned int n, int fresh)
 {
@@ -177,20 +186,20 @@ static unsigned char *cached_block(unsigned int n, int fresh)
         h = (h + 1) & (CACHE_HASH - 1);
     }
     int hit = !fresh && clean_active && n < blocks && clean_tag[n % CLEAN_SLOTS] == n + 1;
-    if (hit) memcpy(failed_block, clean_data[n % CLEAN_SLOTS], BLOCK_SIZE);
+    if (hit) memcpy(failed_block, clean_data + (n % CLEAN_SLOTS) * MAX_BLOCK_SIZE, block_bytes);
     if ((!cache && fs_buffers_init()) || n >= blocks || cache_count == cache_capacity ||
-        (!fresh && !hit && disk_read_many(n * 2, failed_block, 2))) {
+        (!fresh && !hit && disk_read_many(n * block_sectors, failed_block, block_sectors))) {
         cache_error = 1; memset(failed_block, 0, sizeof(failed_block)); return failed_block;
     }
     if (!fresh && !hit && clean_active) clean_store(n, failed_block, 0);
-    if (fresh) memset(failed_block, 0, BLOCK_SIZE);
+    if (fresh) memset(failed_block, 0, block_bytes);
     unsigned int slot = cache_count++;
     cache_hash[h] = slot + 1;
     cache_stamp[h] = cache_epoch;
     cache[slot].block = n;
     cache[slot].fresh = fresh;
-    memcpy(cache[slot].data, failed_block, BLOCK_SIZE);
-    memcpy(cache[slot].before, failed_block, BLOCK_SIZE);
+    memcpy(cache[slot].data, failed_block, block_bytes);
+    memcpy(cache[slot].before, failed_block, block_bytes);
     return cache[slot].data;
 }
 static unsigned char *block(unsigned int n) { return cached_block(n, 0); }
@@ -218,7 +227,7 @@ static int backup_group(unsigned int g)
     return !(get32(SB + 100) & 1) || g == 0 || g == 1 ||
            power_of(g, 3) || power_of(g, 5) || power_of(g, 7);
 }
-static unsigned int group_start(unsigned int g) { return 1 + g * blocks_per_group; }
+static unsigned int group_start(unsigned int g) { return first_data_block + g * blocks_per_group; }
 static unsigned int group_size(unsigned int g)
 {
     unsigned int remaining = blocks - group_start(g);
@@ -241,8 +250,8 @@ static int meta_contains(unsigned int b)
 }
 static int data_block(unsigned int b)
 {
-    if (!b || b >= blocks) return 0;
-    unsigned int g = (b - 1) / blocks_per_group;
+    if (b < first_data_block || !b || b >= blocks) return 0;
+    unsigned int g = (b - first_data_block) / blocks_per_group;
     if (flex_fs)
         return !(backup_group(g) && b < group_start(g) + 1 + descriptor_blocks + gdt_reserved) && !meta_contains(b);
     unsigned char *desc = group_desc(g);
@@ -258,7 +267,7 @@ static unsigned char *inode(unsigned int n)
     unsigned char *desc = group_desc(g);
     if (!bit(block(get32(desc + 4)), index)) return NULL;
     unsigned int offset = index * inode_size;
-    return block(get32(desc + 8) + offset / BLOCK_SIZE) + offset % BLOCK_SIZE;
+    return block(get32(desc + 8) + offset / block_bytes) + offset % block_bytes;
 }
 static int kind(const unsigned char *node) { return get16(node) & 0xF000; }
 static int engine_ready(void)
@@ -272,9 +281,9 @@ static int engine_ready(void)
 }
 
 /* Ext2 uses 12 direct pointers and three levels of 256-entry indirect blocks. */
-#define FILE_BLOCKS (MAX_FILE / BLOCK_SIZE)
-#define SINGLE_END (12 + 256)
-#define DOUBLE_END (SINGLE_END + 256 * 256)
+#define FILE_BLOCKS (MAX_FILE / block_bytes)
+#define SINGLE_END (12 + indirect_entries)
+#define DOUBLE_END (SINGLE_END + indirect_entries * indirect_entries)
 static int uses_extents(const unsigned char *node) { return (get32(node + 32) & EXT4_EXTENTS_FL) != 0; }
 /* Extent tree nodes: 12-byte header (magic, entries, max, depth), then 12-byte
  * entries. Leaf: first logical block, length (>32768 means unwritten), 48-bit
@@ -305,7 +314,7 @@ static unsigned int extent_block(unsigned char *node, unsigned int index)
         if (!pick) return 0;
         unsigned int child = get32(pick + 4);
         if (get16(pick + 8) || !data_block(child)) { cache_error = 1; return 0; }
-        h = block(child); bytes = BLOCK_SIZE;
+        h = block(child); bytes = block_bytes;
     }
     cache_error = 1;
     return 0;
@@ -322,15 +331,15 @@ static unsigned int file_block(unsigned char *node, unsigned int index)
     if (index < DOUBLE_END) {
         unsigned int doubly = get32(node + 92), at = index - SINGLE_END;
         if (!doubly) return 0;
-        unsigned int level = get32(block(doubly) + at / 256 * 4);
-        return level ? get32(block(level) + at % 256 * 4) : 0;
+        unsigned int level = get32(block(doubly) + at / indirect_entries * 4);
+        return level ? get32(block(level) + at % indirect_entries * 4) : 0;
     }
     unsigned int triply = get32(node + 96), at = index - DOUBLE_END;
     if (!triply) return 0;
-    unsigned int first = get32(block(triply) + at / 65536 * 4);
+    unsigned int first = get32(block(triply) + at / (indirect_entries * indirect_entries) * 4);
     if (!first) return 0;
-    unsigned int second = get32(block(first) + (at / 256 % 256) * 4);
-    return second ? get32(block(second) + at % 256 * 4) : 0;
+    unsigned int second = get32(block(first) + (at / indirect_entries % indirect_entries) * 4);
+    return second ? get32(block(second) + at % indirect_entries * 4) : 0;
 }
 /* Blocks already claimed by the inode being validated. Epoch stamps replace
  * clearing 1 MiB of tables on every check, which dominated small-file work. */
@@ -342,7 +351,7 @@ static void seen_reset(void)
 static int mark_block(unsigned int count, unsigned int b)
 {
     if (!data_block(b)) return 0;
-    unsigned int g = (b - 1) / blocks_per_group;
+    unsigned int g = (b - first_data_block) / blocks_per_group;
     if (!bit(block(get32(group_desc(g))), b - group_start(g))) return 0;
     (void)count;
     unsigned int h = (b * 2654435761u) & 131071u;
@@ -361,17 +370,17 @@ static int supported(unsigned char *node, int type)
         (type != FILE_MODE && !(flags & EXT4_EXTENTS_FL) && (get32(node + 92) || get32(node + 96)))) return 0;
     unsigned int size = get32(node + 4), count = 0;
     if (flags & EXT4_EXTENTS_FL) return supported_extents(node, type);
-    if (type == DIR_MODE && (!size || size > SINGLE_END * BLOCK_SIZE ||
-                            size % BLOCK_SIZE)) return 0;
+    if (type == DIR_MODE && (!size || size > SINGLE_END * block_bytes ||
+                            size % block_bytes)) return 0;
     seen_reset();
     unsigned int indirect = get32(node + 88), doubly = get32(node + 92);
     unsigned int triply = get32(node + 96);
     if (type == FILE_MODE && size > SMALL_FILE_LIMIT) {
-        if (triply && size <= DOUBLE_END * BLOCK_SIZE) return 0;
+        if (triply && size <= DOUBLE_END * block_bytes) return 0;
         if (indirect && !mark_block(count++, indirect)) return 0;
         if (doubly && !mark_block(count++, doubly)) return 0;
         if (triply && !mark_block(count++, triply)) return 0;
-        return get16(node + 26) != 0 && get32(node + 28) >= count * 2 && !cache_error;
+        return get16(node + 26) != 0 && get32(node + 28) >= count * block_sectors && !cache_error;
     }
     if (triply) return 0;
     unsigned int scan_limit = indirect ? SINGLE_END : 12;
@@ -385,13 +394,13 @@ static int supported(unsigned char *node, int type)
         if (!mark_block(count, doubly)) return 0;
         count++;
         unsigned char *levels = block(doubly);
-        for (unsigned int i = 0; i < 256; i++)
+        for (unsigned int i = 0; i < indirect_entries; i++)
         {
             unsigned int level = get32(levels + i * 4);
             if (!level) continue;
-            scan_limit = SINGLE_END + (i + 1) * 256;
+            scan_limit = SINGLE_END + (i + 1) * indirect_entries;
             /* Beyond MAX_FILE no level block may exist. */
-            if (SINGLE_END + i * 256 >= FILE_BLOCKS || !mark_block(count, level)) return 0;
+            if (SINGLE_END + i * indirect_entries >= FILE_BLOCKS || !mark_block(count, level)) return 0;
             count++;
         }
     }
@@ -404,9 +413,9 @@ static int supported(unsigned char *node, int type)
             if (!mark_block(count, b)) return 0;
             count++;
         }
-        if (type == DIR_MODE && i < size / BLOCK_SIZE && !b) return 0;
+        if (type == DIR_MODE && i < size / block_bytes && !b) return 0;
     }
-    return get16(node + 26) != 0 && get32(node + 28) == count * 2;
+    return get16(node + 26) != 0 && get32(node + 28) == count * block_sectors;
 }
 
 /* Walk one extent node. A small file checks every block against the bitmaps
@@ -424,7 +433,7 @@ static int extent_walk(const unsigned char *h, unsigned int bytes, int depth, in
             if (get16(e + 8) || (i && start < walk_logical)) return 0;
             if (small ? !mark_block(*count, child) : !data_block(child)) return 0;
             (*count)++;
-            if (!extent_walk(block(child), BLOCK_SIZE, depth - 1, type, small, count)) return 0;
+            if (!extent_walk(block(child), block_bytes, depth - 1, type, small, count)) return 0;
             continue;
         }
         unsigned int length = get16(e + 4), written = length <= 32768, physical = get32(e + 8);
@@ -442,12 +451,12 @@ static int extent_walk(const unsigned char *h, unsigned int bytes, int depth, in
 static int supported_extents(unsigned char *node, int type)
 {
     unsigned int size = get32(node + 4), count = 0;
-    if (type == DIR_MODE && (!size || size > SINGLE_END * BLOCK_SIZE || size % BLOCK_SIZE)) return 0;
+    if (type == DIR_MODE && (!size || size > SINGLE_END * block_bytes || size % block_bytes)) return 0;
     seen_reset();
     walk_logical = 0;
     if (!extent_walk(node + 40, 60, get16(node + 46), type, size <= SMALL_FILE_LIMIT, &count)) return 0;
-    if (type == DIR_MODE && walk_logical < size / BLOCK_SIZE) return 0;
-    return get16(node + 26) != 0 && get32(node + 28) == count * 2;
+    if (type == DIR_MODE && walk_logical < size / block_bytes) return 0;
+    return get16(node + 26) != 0 && get32(node + 28) == count * block_sectors;
 }
 
 /* Validate variable-length ext2 directory records before following them. */
@@ -468,7 +477,7 @@ static int lookup(unsigned int dir, const char *name, unsigned char **found);
 static int link_target(unsigned char *node, char *out, unsigned int capacity)
 {
     unsigned int size = get32(node + 4);
-    if (!size || size >= capacity || size >= BLOCK_SIZE) return -1;
+    if (!size || size >= capacity || size >= block_bytes) return -1;
     if (!get32(node + 28) && size < 60) memcpy(out, node + 40, size);
     else {
         unsigned int b = uses_extents(node) ? file_block(node, 0) : get32(node + 40);
@@ -527,13 +536,13 @@ static int lookup(unsigned int dir, const char *name, unsigned char **found)
 {
     unsigned char *node = inode(dir);
     if (!supported(node, DIR_MODE)) return -2;
-    for (unsigned int i = 0; i < get32(node + 4) / BLOCK_SIZE; i++)
+    for (unsigned int i = 0; i < get32(node + 4) / block_bytes; i++)
     {
         unsigned char *base = block(file_block(node, i));
-        for (unsigned int off = 0; off < BLOCK_SIZE;)
+        for (unsigned int off = 0; off < block_bytes;)
         {
             unsigned char *e = base + off;
-            if (!record(e, BLOCK_SIZE - off)) return -2;
+            if (!record(e, block_bytes - off)) return -2;
             if (get32(e) && name_equal(e, name))
             {
                 if (found) *found = e;
@@ -578,7 +587,7 @@ static unsigned int allocate(int is_inode)
             if ((!is_inode && !data_block(n)) || !get32(sc) || cache_error) return 0;
             setbit(map, i, 1); put32(sc, get32(sc) - 1); put16(gc, get16(gc) - 1);
             if (is_inode) memset(inode(n), 0, inode_size);
-            else memset(cached_block(n, 1), 0, BLOCK_SIZE);   /* never read: it is overwritten */
+            else memset(cached_block(n, 1), 0, block_bytes);   /* never read: it is overwritten */
             allocation_hint[is_inode] = g;
             allocation_next[is_inode] = i + 1;
             return cache_error ? 0 : n;
@@ -589,7 +598,7 @@ static unsigned int allocate(int is_inode)
 }
 static void release(unsigned int n, int is_inode)
 {
-    unsigned int g = is_inode ? (n - 1) / inodes_per_group : (n - 1) / blocks_per_group;
+    unsigned int g = is_inode ? (n - 1) / inodes_per_group : (n - first_data_block) / blocks_per_group;
     unsigned int index = is_inode ? (n - 1) % inodes_per_group : n - group_start(g);
     unsigned char *desc = group_desc(g), *map = block(get32(desc + (is_inode ? 4 : 0)));
     unsigned char *sc = SB + (is_inode ? 16 : 12), *gc = desc + (is_inode ? 14 : 12);
@@ -603,14 +612,14 @@ static int insert(unsigned int dir, const char *name, unsigned int ino, int type
     if (!supported(node, DIR_MODE) || lookup(dir, name, NULL) != -1) return -1;
     put32(node + 32, get32(node + 32) & ~EXT4_INDEX_FL);   /* an edited folder drops its hash index */
     unsigned int need = (8 + strlen(name) + 3) & ~3U;
-    unsigned int count = get32(node + 4) / BLOCK_SIZE;
+    unsigned int count = get32(node + 4) / block_bytes;
     for (unsigned int i = 0; i < count; i++)
     {
         unsigned char *base = block(file_block(node, i));
-        for (unsigned int off = 0; off < BLOCK_SIZE;)
+        for (unsigned int off = 0; off < block_bytes;)
         {
             unsigned char *e = base + off;
-            if (!record(e, BLOCK_SIZE - off)) return -1;
+            if (!record(e, block_bytes - off)) return -1;
             unsigned int len = get16(e + 4);
             unsigned int used = get32(e) ? (8 + e[6] + 3) & ~3U : 0;
             if (len - used >= need)
@@ -628,9 +637,9 @@ static int insert(unsigned int dir, const char *name, unsigned int ino, int type
     unsigned int b = allocate(0);
     if (!b) return -1;
     put32(slot, b);
-    put32(node + 4, (count + 1) * BLOCK_SIZE);
-    put32(node + 28, get32(node + 28) + 2);
-    entry_set(block(b), ino, BLOCK_SIZE, name, type);
+    put32(node + 4, (count + 1) * block_bytes);
+    put32(node + 28, get32(node + 28) + block_sectors);
+    entry_set(block(b), ino, block_bytes, name, type);
     return 0;
 }
 
@@ -639,28 +648,29 @@ static int insert(unsigned int dir, const char *name, unsigned int ino, int type
 static int begin(void)
 {
     if (!engine_ready() || cache_error) return -1;
-    memcpy(saved_super, SB, BLOCK_SIZE);
-    memcpy(saved_descriptors, GD, sizeof(descriptors));
+    memcpy(saved_super, SB, sizeof(superblock));
+    memcpy(saved_descriptors, GD, descriptor_blocks * block_bytes);
     return 0;
 }
 static int finish(int result)
 {
     if (result || cache_error) {
-        memcpy(SB, saved_super, BLOCK_SIZE); memcpy(GD, saved_descriptors, sizeof(descriptors));
-        for (unsigned int i = 0; i < cache_count; i++) memcpy(cache[i].data, cache[i].before, BLOCK_SIZE);
+        memcpy(SB, saved_super, sizeof(superblock));
+        memcpy(GD, saved_descriptors, descriptor_blocks * block_bytes);
+        for (unsigned int i = 0; i < cache_count; i++) memcpy(cache[i].data, cache[i].before, block_bytes);
         return -1;
     }
-    int changed = memcmp(SB, saved_super, BLOCK_SIZE) || memcmp(GD, saved_descriptors, groups * 32);
+    int changed = memcmp(SB, saved_super, sizeof(superblock)) || memcmp(GD, saved_descriptors, groups * 32);
     for (unsigned int i = 0; i < cache_count && !changed; i++)
-        changed = cache[i].fresh || memcmp(cache[i].data, cache[i].before, BLOCK_SIZE);
+        changed = cache[i].fresh || memcmp(cache[i].data, cache[i].before, block_bytes);
     if (!changed) return 0;
     put16(SB + 58, 2);
     if (disk_write(2, SB) || (!bulk_filesystem_updates && disk_flush())) goto io_error;
     unsigned int batch_lba = 0, batch_count = 0;
-    for (unsigned int i = 0; i < cache_count; i++) for (unsigned int sector = 0; sector < 2; sector++) {
+    for (unsigned int i = 0; i < cache_count; i++) for (unsigned int sector = 0; sector < block_sectors; sector++) {
         unsigned int offset = sector * DISK_SECTOR_SIZE;
         if (!cache[i].fresh && !memcmp(cache[i].data + offset, cache[i].before + offset, DISK_SECTOR_SIZE)) continue;
-        unsigned int lba = cache[i].block * 2 + sector;
+        unsigned int lba = cache[i].block * block_sectors + sector;
         if (batch_count && (lba != batch_lba + batch_count || batch_count == DISK_MAX_WRITE_SECTORS)) {
             if (disk_write_many(batch_lba, disk_write_batch, batch_count)) goto io_error;
             batch_count = 0;
@@ -675,11 +685,12 @@ static int finish(int result)
         for (unsigned int i = 0; i < cache_count; i++)
             clean_store(cache[i].block, cache[i].data, cache[i].fresh);
         /* The superblock and descriptors are written from their own buffers. */
-        for (unsigned int b = 1; b <= 1 + descriptor_blocks; b++)
+        for (unsigned int b = 0; b < first_data_block + 1 + descriptor_blocks; b++)
             if (clean_tag[b % CLEAN_SLOTS] == b + 1) clean_tag[b % CLEAN_SLOTS] = 0;
     }
-    for (unsigned int s = 0; s < descriptor_blocks * 2; s++)
-        if (memcmp(GD + s * 512, saved_descriptors + s * 512, 512) && disk_write(4 + s, GD + s * 512)) goto io_error;
+    for (unsigned int s = 0; s < descriptor_blocks * block_sectors; s++)
+        if (memcmp(GD + s * 512, saved_descriptors + s * 512, 512) &&
+            disk_write((first_data_block + 1) * block_sectors + s, GD + s * 512)) goto io_error;
     if (memcmp(SB + 512, saved_super + 512, 512) && disk_write(3, SB + 512)) goto io_error;
     if (!bulk_filesystem_updates) {
         if (disk_flush()) goto io_error;
@@ -727,20 +738,20 @@ static int flex_metadata_check(void)
         else meta_range[out++] = meta_range[i];
     }
     meta_ranges = out; (void)total;
-    unsigned char map[BLOCK_SIZE];
+    unsigned char map[block_bytes];
     unsigned int loaded = groups;
     for (unsigned int g = 0; g < groups; g++) {   /* superblock and descriptor copies */
         unsigned int first = group_start(g), reserve = backup_group(g) ? 1 + descriptor_blocks + gdt_reserved : 0;
         if (!reserve) continue;
-        if (disk_read_many(get32(group_desc(g)) * 2, map, 2)) return -1;
+        if (disk_read_many(get32(group_desc(g)) * block_sectors, map, block_sectors)) return -1;
         for (unsigned int b = first; b < first + reserve; b++) if (b >= first + group_size(g) || !bit(map, b - first)) return -1;
     }
     for (unsigned int r = 0; r < meta_ranges; r++)
         for (unsigned int b = meta_range[r].start; b < meta_range[r].end; b++) {
-            unsigned int g = (b - 1) / blocks_per_group;
+            unsigned int g = (b - first_data_block) / blocks_per_group;
             if (backup_group(g) && b < group_start(g) + 1 + descriptor_blocks + gdt_reserved) return -1;
             if (g != loaded) {
-                if (disk_read_many(get32(group_desc(g)) * 2, map, 2)) return -1;
+                if (disk_read_many(get32(group_desc(g)) * block_sectors, map, block_sectors)) return -1;
                 loaded = g;
             }
             if (!bit(map, b - group_start(g))) return -1;
@@ -750,35 +761,42 @@ static int flex_metadata_check(void)
 int engine_init(void)
 {
     mounted = 0;
-    if (fs_buffers_init()) return -1;
     if (disk_read(2, SB) || disk_read(3, SB + 512)) return -1;
+    unsigned int log_block = get32(SB + 24);
+    if (log_block != 0 && log_block != 2) return -1;
+    block_bytes = 1024U << log_block;
+    block_sectors = block_bytes / 512;
+    indirect_entries = block_bytes / 4;
+    first_data_block = get32(SB + 20);
+    if (first_data_block != (log_block ? 0U : 1U) || fs_buffers_init()) return -1;
     unsigned int revision = get32(SB + 76);
     blocks = get32(SB + 4); inode_count = get32(SB);
     inode_size = revision ? get16(SB + 88) : 128;
     first_inode = revision ? get32(SB + 84) : 11;
     blocks_per_group = get32(SB + 32); inodes_per_group = get32(SB + 40);
     if (get16(SB + 56) != 0xef53 || revision > 1 || get16(SB + 58) != 1 ||
-        get32(SB + 24) || get32(SB + 28) || get32(SB + 20) != 1 ||
-        blocks < 16 || blocks > MAX_BLOCKS || blocks > disk_selection().sectors / 2 ||
-        !blocks_per_group || blocks_per_group > 8192 || get32(SB + 36) != blocks_per_group ||
+        get32(SB + 28) != log_block ||
+        blocks < 16 || blocks > MAX_BLOCKS || blocks > disk_selection().sectors / block_sectors ||
+        !blocks_per_group || blocks_per_group > block_bytes * 8 || get32(SB + 36) != blocks_per_group ||
         !inodes_per_group || inodes_per_group > 8192 ||
-        (inode_size != 128 && inode_size != 256) || (inodes_per_group * inode_size) % BLOCK_SIZE ||
+        (inode_size != 128 && inode_size != 256) || (inodes_per_group * inode_size) % block_bytes ||
         first_inode < 11 || first_inode > inode_count ||
         (revision && ((get32(SB + 92) & ~EXT_COMPAT_OK) || (get32(SB + 96) & ~EXT_INCOMPAT_OK) ||
                       (get32(SB + 100) & ~EXT_RO_COMPAT_OK)))) {
-        println(RED, tr("Unsupported ext2/ext4: needs 1 KiB blocks, at most 5 GiB, no checksums or 64bit"));
+        println(RED, tr("Unsupported ext2/ext4: needs 1 or 4 KiB blocks, at most 2 TB, no checksums or 64bit"));
         return -1;
     }
     extent_fs = revision && (get32(SB + 96) & 0x40);
     flex_fs = revision && (get32(SB + 96) & 0x200);
     gdt_reserved = revision && (get32(SB + 92) & 0x10) ? get16(SB + 206) : 0;
     if (gdt_reserved > 1024) return -1;
-    groups = (blocks - 2) / blocks_per_group + 1;
+    groups = (blocks - first_data_block - 1) / blocks_per_group + 1;
     if (groups > MAX_GROUPS || inode_count != groups * inodes_per_group) return -1;
-    descriptor_blocks = (groups * 32 + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    table_blocks = inodes_per_group * inode_size / BLOCK_SIZE;
+    descriptor_blocks = (groups * 32 + block_bytes - 1) / block_bytes;
+    table_blocks = inodes_per_group * inode_size / block_bytes;
     memset(GD, 0, sizeof(descriptors));
-    for (unsigned int s = 0; s < descriptor_blocks * 2; s++) if (disk_read(4 + s, GD + s * 512)) return -1;
+    for (unsigned int s = 0; s < descriptor_blocks * block_sectors; s++)
+        if (disk_read((first_data_block + 1) * block_sectors + s, GD + s * 512)) return -1;
     filetype = revision && (get32(SB + 96) & 2);
     unsigned int free_blocks = 0, free_inodes = 0;
     if (flex_fs && flex_metadata_check()) return -1;
@@ -793,8 +811,8 @@ int engine_init(void)
             get16(d + 12) > group_size(g) || get16(d + 14) > inodes_per_group) return -1;
         free_blocks += get16(d + 12); free_inodes += get16(d + 14);
         /* Validate only metadata bits; data blocks remain on disk until read. */
-        unsigned char map[BLOCK_SIZE];
-        if (disk_read_many(bitmap * 2, map, 2)) return -1;
+        unsigned char map[block_bytes];
+        if (disk_read_many(bitmap * block_sectors, map, block_sectors)) return -1;
         for (unsigned int b = first; b < metadata_end; b++) if (!bit(map, b - first)) return -1;
         if (!bit(map, bitmap - first) || !bit(map, imap - first)) return -1;
         for (unsigned int b = table; b < table + table_blocks; b++) if (!bit(map, b - first)) return -1;
@@ -832,9 +850,9 @@ static int create(const char *name, int type)
     {
         unsigned int b = allocate(0);
         if (!b) return -1;
-        put32(node + 4, BLOCK_SIZE); put32(node + 28, 2); put32(node + 40, b);
+        put32(node + 4, block_bytes); put32(node + 28, block_sectors); put32(node + 40, b);
         entry_set(block(b), n, 12, ".", DIR_MODE);
-        entry_set(block(b) + 12, cwd, BLOCK_SIZE - 12, "..", DIR_MODE);
+        entry_set(block(b) + 12, cwd, block_bytes - 12, "..", DIR_MODE);
         unsigned char *parent = inode(cwd);
         if (get16(parent + 26) == 65535) return -1;
         put16(parent + 26, get16(parent + 26) + 1);
@@ -866,7 +884,7 @@ static unsigned int map_block(unsigned char *slot, unsigned char *node, int crea
     n = allocate(0);
     if (!n) return 0;
     put32(slot, n);
-    put32(node + 28, get32(node + 28) + 2);
+    put32(node + 28, get32(node + 28) + block_sectors);
     return n;
 }
 /* Writes use block maps. A file that Linux stored with extents is turned into
@@ -876,13 +894,13 @@ static unsigned char *file_slot(unsigned char *node, unsigned int index, int cre
 static int extents_visit(unsigned char *node, const unsigned char *h, unsigned int bytes, int convert)
 {
     if (!extent_header(h, bytes, -1)) return -1;
-    unsigned char tree[BLOCK_SIZE];   /* the node may live in a block we release below */
+    unsigned char tree[block_bytes];   /* the node may live in a block we release below */
     memcpy(tree, h, bytes);
     const unsigned char *e = tree + 12;
     for (unsigned int i = 0; i < get16(tree + 2); i++, e += 12) {
         if (get16(tree + 6)) {
             unsigned int child = get32(e + 4);
-            if (!data_block(child) || extents_visit(node, block(child), BLOCK_SIZE, convert)) return -1;
+            if (!data_block(child) || extents_visit(node, block(child), block_bytes, convert)) return -1;
             release(child, 0);
             continue;
         }
@@ -894,7 +912,7 @@ static int extents_visit(unsigned char *node, const unsigned char *h, unsigned i
             if (convert && written) {
                 unsigned char *slot = file_slot(node, start + k, 1);
                 if (!slot) return -1;
-                put32(slot, physical + k); put32(node + 28, get32(node + 28) + 2);
+                put32(slot, physical + k); put32(node + 28, get32(node + 28) + block_sectors);
             } else release(physical + k, 0);
         }
     }
@@ -922,25 +940,25 @@ static unsigned char *file_slot(unsigned char *node, unsigned int index, int cre
     if (index < DOUBLE_END) {
         unsigned int at = index - SINGLE_END, doubly = map_block(node + 92, node, create_block);
         if (!doubly) return NULL;
-        unsigned int level = map_block(block(doubly) + at / 256 * 4, node, create_block);
-        return level ? block(level) + at % 256 * 4 : NULL;
+        unsigned int level = map_block(block(doubly) + at / indirect_entries * 4, node, create_block);
+        return level ? block(level) + at % indirect_entries * 4 : NULL;
     }
     unsigned int at = index - DOUBLE_END, triply = map_block(node + 96, node, create_block);
     if (!triply) return NULL;
-    unsigned int first = map_block(block(triply) + at / 65536 * 4, node, create_block);
+    unsigned int first = map_block(block(triply) + at / (indirect_entries * indirect_entries) * 4, node, create_block);
     if (!first) return NULL;
-    unsigned int second = map_block(block(first) + (at / 256 % 256) * 4, node, create_block);
-    return second ? block(second) + at % 256 * 4 : NULL;
+    unsigned int second = map_block(block(first) + (at / indirect_entries % indirect_entries) * 4, node, create_block);
+    return second ? block(second) + at % indirect_entries * 4 : NULL;
 }
 static int pointer_block_empty(const unsigned char *table)
 {
-    for (unsigned int i = 0; i < 256; i++) if (get32(table + i * 4)) return 0;
+    for (unsigned int i = 0; i < indirect_entries; i++) if (get32(table + i * 4)) return 0;
     return 1;
 }
 static void release_file_pointer(unsigned char *node, unsigned char *slot)
 {
     unsigned int b = get32(slot);
-    if (b) { release(b, 0); put32(slot, 0); put32(node + 28, get32(node + 28) - 2); }
+    if (b) { release(b, 0); put32(slot, 0); put32(node + 28, get32(node + 28) - block_sectors); }
 }
 static void truncate_blocks(unsigned char *node, unsigned int keep)
 {
@@ -952,57 +970,57 @@ static void truncate_blocks(unsigned char *node, unsigned int keep)
     unsigned int single = get32(node + 88);
     if (single) {
         unsigned char *table = block(single);
-        for (unsigned int i = 0; i < 256; i++)
+        for (unsigned int i = 0; i < indirect_entries; i++)
             if (12 + i >= keep) release_file_pointer(node, table + i * 4);
-        if (keep <= 12) { release(single, 0); put32(node + 88, 0); put32(node + 28, get32(node + 28) - 2); }
+        if (keep <= 12) { release(single, 0); put32(node + 88, 0); put32(node + 28, get32(node + 28) - block_sectors); }
     }
     unsigned int doubly = get32(node + 92);
     if (doubly)
     {
         unsigned char *levels = block(doubly);
-        for (unsigned int i = 0; i < 256; i++)
+        for (unsigned int i = 0; i < indirect_entries; i++)
         {
             unsigned int level = get32(levels + i * 4);
             if (!level) continue;
             unsigned char *table = block(level);
-            unsigned int base = SINGLE_END + i * 256;
-            for (unsigned int j = 0; j < 256; j++)
+            unsigned int base = SINGLE_END + i * indirect_entries;
+            for (unsigned int j = 0; j < indirect_entries; j++)
                 if (base + j >= keep) release_file_pointer(node, table + j * 4);
             if (base >= keep && pointer_block_empty(table)) {
-                release(level, 0); put32(levels + i * 4, 0); put32(node + 28, get32(node + 28) - 2);
+                release(level, 0); put32(levels + i * 4, 0); put32(node + 28, get32(node + 28) - block_sectors);
             }
         }
         if (keep <= SINGLE_END)
         {
             release(doubly, 0); put32(node + 92, 0);
-            put32(node + 28, get32(node + 28) - 2);
+            put32(node + 28, get32(node + 28) - block_sectors);
         }
     }
     unsigned int triply = get32(node + 96);
     if (triply) {
         unsigned char *first_levels = block(triply);
-        for (unsigned int i = 0; i < 256; i++) {
+        for (unsigned int i = 0; i < indirect_entries; i++) {
             unsigned int first = get32(first_levels + i * 4);
             if (!first) continue;
             unsigned char *second_levels = block(first);
-            unsigned int first_base = DOUBLE_END + i * 65536;
-            for (unsigned int j = 0; j < 256; j++) {
+            unsigned int first_base = DOUBLE_END + i * indirect_entries * indirect_entries;
+            for (unsigned int j = 0; j < indirect_entries; j++) {
                 unsigned int second = get32(second_levels + j * 4);
                 if (!second) continue;
                 unsigned char *table = block(second);
-                unsigned int base = first_base + j * 256;
-                for (unsigned int k = 0; k < 256; k++)
+                unsigned int base = first_base + j * indirect_entries;
+                for (unsigned int k = 0; k < indirect_entries; k++)
                     if (base + k >= keep) release_file_pointer(node, table + k * 4);
                 if (base >= keep && pointer_block_empty(table)) {
-                    release(second, 0); put32(second_levels + j * 4, 0); put32(node + 28, get32(node + 28) - 2);
+                    release(second, 0); put32(second_levels + j * 4, 0); put32(node + 28, get32(node + 28) - block_sectors);
                 }
             }
             if (first_base >= keep && pointer_block_empty(second_levels)) {
-                release(first, 0); put32(first_levels + i * 4, 0); put32(node + 28, get32(node + 28) - 2);
+                release(first, 0); put32(first_levels + i * 4, 0); put32(node + 28, get32(node + 28) - block_sectors);
             }
         }
         if (keep <= DOUBLE_END) {
-            release(triply, 0); put32(node + 96, 0); put32(node + 28, get32(node + 28) - 2);
+            release(triply, 0); put32(node + 96, 0); put32(node + 28, get32(node + 28) - block_sectors);
         }
     }
 }
@@ -1011,8 +1029,8 @@ static int write_range(unsigned char *node, unsigned int offset, const char *dat
 {
     while (size)
     {
-        unsigned int index = offset / BLOCK_SIZE, within = offset % BLOCK_SIZE;
-        unsigned int chunk = BLOCK_SIZE - within;
+        unsigned int index = offset / block_bytes, within = offset % block_bytes;
+        unsigned int chunk = block_bytes - within;
         if (chunk > size) chunk = size;
         unsigned int b = uses_extents(node) ? file_block(node, index) : 0;
         if (cache_error) return -1;
@@ -1022,7 +1040,7 @@ static int write_range(unsigned char *node, unsigned int offset, const char *dat
         if (!b)
         {
             b = allocate(0); if (!b) return -1;
-            put32(slot, b); put32(node + 28, get32(node + 28) + 2);
+            put32(slot, b); put32(node + 28, get32(node + 28) + block_sectors);
         }
         memcpy(block(b) + within, data, chunk);
         offset += chunk; data += chunk; size -= chunk;
@@ -1042,12 +1060,12 @@ static int write_file(const char *name, const char *data, int size)
     }
     unsigned char *node = n > 0 ? inode(n) : NULL;
     if (!supported(node, FILE_MODE)) return -1;
-    truncate_blocks(node, (size + BLOCK_SIZE - 1) / BLOCK_SIZE);
+    truncate_blocks(node, (size + block_bytes - 1) / block_bytes);
     if (write_range(node, 0, data, size)) return -1;
-    if (size % BLOCK_SIZE)
+    if (size % block_bytes)
     {
-        unsigned int b = file_block(node, size / BLOCK_SIZE);
-        memset(block(b) + size % BLOCK_SIZE, 0, BLOCK_SIZE - size % BLOCK_SIZE);
+        unsigned int b = file_block(node, size / block_bytes);
+        memset(block(b) + size % block_bytes, 0, block_bytes - size % block_bytes);
     }
     put32(node + 4, size);
     return 0;
@@ -1126,13 +1144,13 @@ static int engine_pwrite_once(const char *name, unsigned int offset, const void 
         return (int)offset;
     }
     unsigned int old_size = get32(node + 4);
-    if (offset > old_size && old_size % BLOCK_SIZE) {
-        unsigned int last = file_block(node, old_size / BLOCK_SIZE);
+    if (offset > old_size && old_size % block_bytes) {
+        unsigned int last = file_block(node, old_size / block_bytes);
         if (last) {
-            unsigned int end = offset / BLOCK_SIZE == old_size / BLOCK_SIZE ?
-                               offset % BLOCK_SIZE : BLOCK_SIZE;
-            memset(block(last) + old_size % BLOCK_SIZE, 0,
-                   end - old_size % BLOCK_SIZE);
+            unsigned int end = offset / block_bytes == old_size / block_bytes ?
+                               offset % block_bytes : block_bytes;
+            memset(block(last) + old_size % block_bytes, 0,
+                   end - old_size % block_bytes);
         }
     }
     int result = write_range(node, offset, data, size);
@@ -1191,10 +1209,10 @@ int engine_getdents(const char *name, void *buffer, unsigned int capacity, unsig
     int n = lookup_path(name); unsigned char *node = n > 0 ? inode(n) : NULL;
     if (!supported(node, DIR_MODE)) return -1;
     unsigned int index = *position, written = 0, current = 0;
-    for (unsigned int i = 0; i < get32(node + 4) / BLOCK_SIZE; i++) {
+    for (unsigned int i = 0; i < get32(node + 4) / block_bytes; i++) {
         unsigned char *base = block(file_block(node, i));
-        for (unsigned int off = 0; off < BLOCK_SIZE;) {
-            unsigned char *e = base + off; if (!record(e, BLOCK_SIZE - off)) return -1;
+        for (unsigned int off = 0; off < block_bytes;) {
+            unsigned char *e = base + off; if (!record(e, block_bytes - off)) return -1;
             if (get32(e) && current++ >= index) {
                 unsigned int name_len = e[6], reclen = (10 + name_len + 2 + 3) & ~3U;
                 if (reclen > capacity - written) { *position = index; return written ? (int)written : -22; }
@@ -1256,17 +1274,17 @@ static int read_node(int n, unsigned int offset, void *buffer, unsigned int size
         unsigned int transaction = size > READ_TRANSACTION_LIMIT ? READ_TRANSACTION_LIMIT : size;
         unsigned int remaining = transaction;
         while (remaining) {
-            unsigned int b = file_block(node, offset / BLOCK_SIZE);
-            unsigned int within = offset % BLOCK_SIZE, chunk = BLOCK_SIZE - within;
-            if (b && !within && remaining >= 16 * BLOCK_SIZE) {
+            unsigned int b = file_block(node, offset / block_bytes);
+            unsigned int within = offset % block_bytes, chunk = block_bytes - within;
+            if (b && !within && remaining >= 16 * block_bytes) {
                 /* Whole blocks that are contiguous on disk: read them straight
                  * into the caller's buffer, up to 64 KiB per request. Reads do
                  * not modify blocks, so the disk matches the cache. */
-                unsigned int run = 1, most = remaining / BLOCK_SIZE;
-                if (most > DISK_MAX_WRITE_SECTORS / 2) most = DISK_MAX_WRITE_SECTORS / 2;
-                while (run < most && file_block(node, offset / BLOCK_SIZE + run) == b + run) run++;
-                if (cache_error || b + run > blocks || disk_read_many(b * 2, out, run * 2)) { cache_error = 1; return -1; }
-                out += run * BLOCK_SIZE; offset += run * BLOCK_SIZE; remaining -= run * BLOCK_SIZE;
+                unsigned int run = 1, most = remaining / block_bytes;
+                if (most > DISK_MAX_WRITE_SECTORS / block_sectors) most = DISK_MAX_WRITE_SECTORS / block_sectors;
+                while (run < most && file_block(node, offset / block_bytes + run) == b + run) run++;
+                if (cache_error || b + run > blocks || disk_read_many(b * block_sectors, out, run * block_sectors)) { cache_error = 1; return -1; }
+                out += run * block_bytes; offset += run * block_bytes; remaining -= run * block_bytes;
                 continue;
             }
             if (chunk > remaining) chunk = remaining;
@@ -1389,13 +1407,13 @@ static int remove_node(const char *name, int type)
     if (link && !get32(node + 28)) memset(node + 40, 0, 60);
     if (type == DIR_MODE)
     {
-        for (unsigned int i = 0; i < get32(node + 4) / BLOCK_SIZE; i++)
+        for (unsigned int i = 0; i < get32(node + 4) / block_bytes; i++)
         {
             unsigned char *base = block(file_block(node, i));
-            for (unsigned int off = 0; off < BLOCK_SIZE;)
+            for (unsigned int off = 0; off < block_bytes;)
             {
                 unsigned char *child = base + off;
-                if (!record(child, BLOCK_SIZE - off)) return -1;
+                if (!record(child, block_bytes - off)) return -1;
                 if (get32(child) && !name_equal(child, ".") && !name_equal(child, "..")) return -1;
                 off += get16(child + 4);
             }
@@ -1458,13 +1476,13 @@ void engine_ls(void)
     if (!engine_ready()) return;
     unsigned char *node = inode(cwd);
     if (!supported(node, DIR_MODE)) return;
-    for (unsigned int i = 0; i < get32(node + 4) / BLOCK_SIZE; i++)
+    for (unsigned int i = 0; i < get32(node + 4) / block_bytes; i++)
     {
         unsigned char *base = block(file_block(node, i));
-        for (unsigned int off = 0; off < BLOCK_SIZE;)
+        for (unsigned int off = 0; off < block_bytes;)
         {
             unsigned char *e = base + off;
-            if (!record(e, BLOCK_SIZE - off)) return;
+            if (!record(e, block_bytes - off)) return;
             if (get32(e) && !name_equal(e, ".") && !name_equal(e, ".."))
             {
                 char name[256]; memcpy(name, e + 8, e[6]); name[e[6]] = 0;
@@ -1498,13 +1516,13 @@ int engine_getcwd(char *out, unsigned int capacity)
         unsigned char *node = inode(n);
         if (!supported(node, DIR_MODE)) return -5;
         int found = 0;
-        for (unsigned int i = 0; i < get32(node + 4) / BLOCK_SIZE && !found; i++)
+        for (unsigned int i = 0; i < get32(node + 4) / block_bytes && !found; i++)
         {
             unsigned char *base = block(file_block(node, i));
-            for (unsigned int off = 0; off < BLOCK_SIZE;)
+            for (unsigned int off = 0; off < block_bytes;)
             {
                 unsigned char *e = base + off;
-                if (!record(e, BLOCK_SIZE - off)) return -5;
+                if (!record(e, block_bytes - off)) return -5;
                 if (get32(e) == child && !name_equal(e, ".") && !name_equal(e, ".."))
                 {
                     if (e[6] >= capacity - length) return -34;
@@ -1543,13 +1561,13 @@ void engine_pwd(void)
         unsigned char *node = inode(n);
         if (!supported(node, DIR_MODE)) return;
         int found = 0;
-        for (unsigned int i = 0; i < get32(node + 4) / BLOCK_SIZE && !found; i++)
+        for (unsigned int i = 0; i < get32(node + 4) / block_bytes && !found; i++)
         {
             unsigned char *base = block(file_block(node, i));
-            for (unsigned int off = 0; off < BLOCK_SIZE;)
+            for (unsigned int off = 0; off < block_bytes;)
             {
                 unsigned char *e = base + off;
-                if (!record(e, BLOCK_SIZE - off)) return;
+                if (!record(e, block_bytes - off)) return;
                 if (get32(e) == child && !name_equal(e, ".") && !name_equal(e, ".."))
                 {
                     char name[256]; memcpy(name, e + 8, e[6]); name[e[6]] = 0;
@@ -1610,7 +1628,7 @@ int engine_readlink(const char *name, char *out, unsigned int capacity)
     unsigned char *node = number > 0 ? inode(number) : NULL;
     if (!node) return -2;
     if (kind(node) != LINK_MODE) return -22;
-    static char target[BLOCK_SIZE + 1];
+    static char target[MAX_BLOCK_SIZE + 1];
     int length = link_target(node, target, sizeof(target));
     if (length < 0) return -5;
     if ((unsigned int)length > capacity) length = (int)capacity;
@@ -1621,7 +1639,7 @@ int engine_readlink(const char *name, char *out, unsigned int capacity)
 int engine_symlink(const char *target, const char *name)
 {
     unsigned int length = target ? strlen(target) : 0;
-    if (!length || length >= BLOCK_SIZE || begin()) return -1;
+    if (!length || length >= block_bytes || begin()) return -1;
     if (!valid_name(name) || lookup(cwd, name, NULL) != -1) return finish(-1);
     unsigned int n = allocate(1);
     if (!n) return finish(-1);
@@ -1635,26 +1653,27 @@ int engine_symlink(const char *target, const char *name)
         unsigned int b = allocate(0);
         if (!b) return finish(-1);
         memcpy(block(b), target, length);   /* allocate() zeroed it */
-        put32(node + 40, b); put32(node + 28, 2);
+        put32(node + 40, b); put32(node + 28, block_sectors);
     }
     return finish(insert(cwd, name, n, LINK_MODE));
 }
 int engine_space(unsigned int *free_kib, unsigned int *free_files)
 {
     if (!engine_ready()) return -1;
-    if (free_kib) *free_kib = get32(SB + 12);   /* 1 KiB blocks */
+    if (free_kib) *free_kib = get32(SB + 12) * (block_bytes / 1024);
     if (free_files) *free_files = get32(SB + 16);
     return 0;
 }
 void engine_df(void)
 {
     if (!engine_ready()) return;
-    println(WHITE, extent_fs ? tr("ext4 (1 KiB blocks)") : tr("ext2 (1 KiB blocks)"));
+    println(WHITE, block_bytes == 4096 ? tr("ext2/ext4 (4 KiB blocks)") :
+            extent_fs ? tr("ext4 (1 KiB blocks)") : tr("ext2 (1 KiB blocks)"));
     print(WHITE, tr("Free inodes: ")); print_uint(WHITE, get32(SB + 16));
     print(WHITE, " / "); print_uint(WHITE, inode_count);
     print(WHITE, tr("   Free blocks: ")); print_uint(WHITE, get32(SB + 12));
     print(WHITE, " / "); print_uint(WHITE, blocks); println(WHITE, "");
-    println(WHITE, tr("Barnix limits: 1 GiB/file, 5 GiB/volume, 255 chars/new name"));
+    println(WHITE, tr("Barnix limits: 1 GiB/file, 2 TB/volume, 255 chars/new name"));
 }
 int engine_sync(void)
 {

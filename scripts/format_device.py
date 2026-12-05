@@ -8,7 +8,7 @@ import stat
 import subprocess
 import sys
 
-MAX_BLOCKS = 5 * 1024 * 1024
+MAX_KIB = 2_005_000_000_000 // 1024
 
 
 def run(arguments, **kwargs):
@@ -57,7 +57,7 @@ def inspect_device(device, inventory):
     size = int(target['size'])
     if size < 2 * 1024 * 1024:
         raise ValueError('Device must be at least 2 MiB')
-    return min(size // 1024, MAX_BLOCKS), target['maj:min']
+    return min(size // 1024, MAX_KIB), target['maj:min']
 
 
 def resolve_device(request):
@@ -85,12 +85,12 @@ def format_device(request, mount_root=Path('/mnt')):
     def inspect():
         inventory = json.loads(run(['lsblk', '--json', '--bytes', '--paths', '--output',
                                     'PATH,PKNAME,TYPE,SIZE,RO,MOUNTPOINTS,MAJ:MIN'], capture_output=True).stdout)
-        blocks, identity = inspect_device(device, inventory)
+        kib, identity = inspect_device(device, inventory)
         if identity != f'{os.major(metadata.st_rdev)}:{os.minor(metadata.st_rdev)}':
             raise ValueError('Device identity changed')
-        return blocks
+        return kib
 
-    blocks = inspect()
+    kib = inspect()
     mountpoint = mount_root / ('barnix-' + device.name)
     if mountpoint.is_symlink():
         raise ValueError(f'Mount point is a symlink: {mountpoint}')
@@ -98,11 +98,13 @@ def format_device(request, mount_root=Path('/mnt')):
         raise ValueError(f'Mount point must be an empty, unmounted directory: {mountpoint}')
     mountpoint.mkdir(parents=True, exist_ok=True)
     # Recheck immediately before the first destructive operation.
-    blocks = inspect()
-    print(f'Formatting {device}: ext4, {blocks // 1024} MiB; mounting at {mountpoint}', flush=True)
+    kib = inspect()
+    block_bytes = 4096 if kib > 5 * 1024 * 1024 else 1024
+    blocks = kib // (block_bytes // 1024)
+    print(f'Formatting {device}: ext4, {kib // 1024} MiB; mounting at {mountpoint}', flush=True)
     run(['wipefs', '--all', '--force', '--', str(device)])
-    inodes = max(64, ((blocks + 8191) // 8192) * 128)
-    run(['mke2fs', '-E', 'nodiscard', '-t', 'ext4', '-F', '-b', '1024', '-I', '128',
+    inodes = max(64, ((blocks + block_bytes * 8 - 1) // (block_bytes * 8)) * 128)
+    run(['mke2fs', '-E', 'nodiscard', '-t', 'ext4', '-F', '-b', str(block_bytes), '-I', '128',
          '-N', str(inodes), '-O', 'none,filetype,sparse_super,extent,huge_file,dir_nlink', str(device), str(blocks)])
     try:
         run(['mount', '-t', 'ext4', '-o', 'rw,nosuid,nodev', '--', str(device), str(mountpoint)])

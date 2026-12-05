@@ -748,6 +748,11 @@ test-large-fs:
 	$(CC) -O2 -ffreestanding -fno-builtin -Wall -Wextra $(INCLUDES) tests/large_fs_test.c -o tests/large_fs_test
 	python3 tests/large_fs_test.py
 
+.PHONY: test-2tb-fs
+test-2tb-fs:
+	$(CC) -O2 -ffreestanding -fno-builtin -Wall -Wextra $(INCLUDES) tests/large_fs_test.c -o tests/large_fs_test
+	python3 tests/two_tb_fs_test.py
+
 .PHONY: test-storage-pci
 test-storage-pci: barnix.iso
 	python3 tests/storage_pci_test.py

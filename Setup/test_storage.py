@@ -1,4 +1,4 @@
-"""Install and boot PCI disks; cap an 8 GiB target at 5 GiB without touching its tail."""
+"""Install and boot PCI disks, including an 8 GiB ext2 volume."""
 import errno
 import os
 from pathlib import Path
@@ -9,7 +9,7 @@ from test_setup import Guest, debug
 
 
 def extract(source, destination, start, size):
-    # Copy only allocated host extents so a 5 GiB test stays sparse.
+    # Copy only allocated host extents so the 8 GiB test stays sparse.
     with source.open('rb') as src, destination.open('wb') as dst:
         dst.truncate(size)
         position = start
@@ -37,12 +37,9 @@ with tempfile.TemporaryDirectory(prefix='barnix-setup-pci-') as temporary:
         target = directory / (name + '.img')
         large = transport == 'virtio'
         size = 8 * 1024**3 if large else 128 * 1024**2
-        fs_size = 5 * 1024**3 if large else size - 65 * 1024**2
+        fs_size = size - 65 * 1024**2
         with target.open('wb') as stream:
             stream.truncate(size)
-            if large:
-                stream.seek(65 * 1024**2 + fs_size)
-                stream.write(b'untouched outside the format limit')
         guest = Guest(directory, [target], transport=transport)
         try:
             guest.expect('Welcome to Barnix Setup')
@@ -57,9 +54,6 @@ with tempfile.TemporaryDirectory(prefix='barnix-setup-pci-') as temporary:
         with target.open('rb') as stream:
             mbr = stream.read(512)
             assert struct.unpack_from('<II', mbr, 470) == (65 * 2048, fs_size // 512)
-            if large:
-                stream.seek(65 * 1024**2 + fs_size)
-                assert stream.read(34) == b'untouched outside the format limit'
         guest = Guest(directory, [target], setup=False, transport=transport)
         try:
             guest.login_root()

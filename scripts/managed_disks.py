@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 REGISTRY = Path('disks/registry.json')
+MAX_SIZE_MIB = 2_005_000_000_000 // (1024 * 1024)
 
 
 def registered():
@@ -25,9 +26,9 @@ def main():
         try:
             size = int(os.environ.get('IMG_SIZE_MIB', '2'))
         except ValueError:
-            raise SystemExit('SIZE_MIB must be an integer from 2 to 5120')
-        if not 2 <= size <= 5120:
-            raise SystemExit('SIZE_MIB must be from 2 to 5120')
+            raise SystemExit(f'SIZE_MIB must be an integer from 2 to {MAX_SIZE_MIB}')
+        if not 2 <= size <= MAX_SIZE_MIB:
+            raise SystemExit(f'SIZE_MIB must be from 2 to {MAX_SIZE_MIB}')
         path = Path('disks') / (name if name.endswith('.img') else name + '.img')
         path.parent.mkdir(exist_ok=True)
         # Exclusive creation prevents overwriting an existing disk.
@@ -37,8 +38,10 @@ def main():
         except FileExistsError:
             raise SystemExit(f'{path} already exists; choose another name')
         try:
-            subprocess.run(['mke2fs', '-q', '-t', 'ext4', '-F', '-b', '1024',
-                            '-I', '128', '-N', str(64 if size <= 8 else ((size + 7) // 8) * 128),
+            block_bytes = 4096 if size > 5120 else 1024
+            group_mib = 128 if block_bytes == 4096 else 8
+            subprocess.run(['mke2fs', '-q', '-t', 'ext4', '-F', '-b', str(block_bytes),
+                            '-I', '128', '-N', str(64 if size <= 8 else ((size + group_mib - 1) // group_mib) * 128),
                             '-O', 'none,filetype,sparse_super,extent,huge_file,dir_nlink', str(path)], check=True)
         except BaseException:
             path.unlink()

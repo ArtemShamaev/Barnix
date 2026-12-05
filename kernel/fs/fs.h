@@ -1,6 +1,8 @@
 #ifndef FS_H
 #define FS_H
-#define FS_MAX_BLOCKS (5U * 1024U * 1024U)
+#define FS_BIOS_MAX_SECTORS 3906250000U /* 2 TB in decimal bytes */
+#define FS_UEFI_MAX_SECTORS 3916015625U /* 2 TB + 5 GB */
+#define FS_MAX_BLOCKS 489501953U       /* rounded down to 4 KiB blocks */
 int fs_fdisk(int argc, const char *const *argv);
 int fs_format_selected(void);
 int fs_import_template(const void *image, unsigned int bytes);
