@@ -2,6 +2,9 @@
  * cells with shapes in 16x16x16 sections, 16 m columns streamed around the player, edits kept apart from the generated
  * terrain. Included by nocubecraft.c; needs bxgl_alloc/bxgl_free. */
 
+static inline float ffloor(float x) { int i = (int)x; return (float)(i - (x < (float)i)); }
+#define floorf(x) ffloor(x)
+
 /* ---------------------------------------------------------------- noise */
 typedef struct { unsigned char p[512]; } Perm;
 static void perm_init(Perm *n, unsigned int seed)
@@ -347,7 +350,7 @@ static void gen_section(int cx, int cz, int sx, int sz, int sy, blk *out)
 }
 
 /* ---------------------------------------------------------------- columns and sections */
-typedef struct { blk *cells; blk uni; unsigned char gen, dirty, edited, pad; unsigned int texmask; int list; } Sec;
+typedef struct { blk *cells; blk uni; unsigned char gen, dirty, edited, fake; unsigned int texmask; int list; } Sec;
 typedef struct Col {
     int cx, cz, stamp;
     unsigned char used, done, lo, hi;
@@ -411,10 +414,17 @@ static void col_top_from(Col *c, int sxi, int szi, int sy, const blk *cells, blk
         if (t > c->top[ci]) c->top[ci] = (unsigned short)t;
     }
 }
-static void sec_generate(Col *c, int sxi, int szi, int sy)
+static void sec_generate(Col *c, int sxi, int szi, int sy, int force)
 {
     Sec *s = &c->sec[sy][szi * 4 + sxi];
-    if (s->gen) return;
+    if (s->gen && !(force && s->fake)) return;
+    s->fake = 0;
+    if (!force && sy > 0 && !edit_find(c->cx * 4 + sxi, sy, c->cz * 4 + szi)) {   /* deep below the surface: solid rock until someone gets near */
+        gen_begin(c->cx, c->cz);
+        float low = 1e9f;
+        for (int k = 0; k < 4; k++) for (int i = 0; i < 4; i++) { float h = G.lat[szi * 4 + k][sxi * 4 + i].h; if (h < low) low = h; }
+        if (cell_y(sy * 16 + 16) < low - 10 && cell_y(sy * 16) > BEDROCK_M + 3) { s->gen = 1; s->fake = 1; s->dirty = 1; s->uni = BK(M_STONE, 0); s->cells = 0; return; }
+    }
     static blk tmp[4096];
     int gsx = c->cx * 4 + sxi, gsz = c->cz * 4 + szi;
     Edit *e = edit_find(gsx, sy, gsz);
@@ -431,10 +441,10 @@ static void sec_generate(Col *c, int sxi, int szi, int sy)
     }
     col_top_from(c, sxi, szi, sy, s->cells, s->uni);
 }
-static void col_row(Col *c, int sy)
+static void col_row(Col *c, int sy, int force)
 {
     if (sy < 0 || sy >= NSY) return;
-    for (int i = 0; i < 16; i++) sec_generate(c, i & 3, i >> 2, sy);
+    for (int i = 0; i < 16; i++) sec_generate(c, i & 3, i >> 2, sy, force);
     for (int d = -1; d <= 1; d += 2) if (sy + d >= 0 && sy + d < NSY) for (int i = 0; i < 16; i++) if (c->sec[sy + d][i].gen) c->sec[sy + d][i].dirty = 1;
 }
 static Col *col_create(int cx, int cz)

@@ -193,9 +193,19 @@ static void draw_sky(void)
 /* ---------------------------------------------------------------- streaming */
 static int vox_cols;
 static int col_dist2(const Col *c, float x, float z) { float dx = c->cx * 16 + 8 - x, dz = c->cz * 16 + 8 - z; return (int)(dx * dx + dz * dz); }
+static int row_needs(const Col *c, int sy) { for (int i = 0; i < 16; i++) if (!c->sec[sy][i].gen || c->sec[sy][i].fake) return 1; return 0; }
 /* work done per call: generate columns, their rows, then mesh dirty sections, nearest first */
+#ifdef BREACH_HOST
+static double now_ms(void);
+static double prof_gen, prof_mesh;
+static int prof_secs, prof_rows;
+#define PROF(x) x
+#else
+#define PROF(x)
+#endif
 static void world_update(int gen_budget, int mesh_budget)
 {
+    PROF(double t0 = now_ms());
     int pcx = (int)floorf(px_ / 16), pcz = (int)floorf(pz_ / 16);
     int rl = (int)(vox_r / 16) + 2;
     float rr = (rl + 0.5f) * 16;
@@ -225,14 +235,15 @@ static void world_update(int gen_budget, int mesh_budget)
     for (int i = 0; i < n && rows > 0; i++) {
         Col *c = order[i];
         if (!c->done) {
-            while (rows > 0 && c->next_sy >= c->lo) { col_row(c, c->next_sy--); rows--; }
+            while (rows > 0 && c->next_sy >= c->lo) { col_row(c, c->next_sy--, 0); rows--; PROF(prof_rows++); }
             if (c->next_sy < c->lo) c->done = 1;
         } else if (dist[i] < 40 * 40) {   /* the rows around the player's height, for digging and caves */
             int lo = (int)floorf((py_ - 14 - WORLD_BOTTOM) / 4), hi = (int)floorf((py_ + 8 - WORLD_BOTTOM) / 4);
             for (int sy = clampi(lo, 1, NSY - 1); sy <= clampi(hi, 1, NSY - 1) && rows > 0; sy++)
-                if (!c->sec[sy][0].gen || !c->sec[sy][15].gen) { col_row(c, sy); rows--; }
+                if (row_needs(c, sy)) { col_row(c, sy, 1); rows--; }
         }
     }
+    PROF(prof_gen += now_ms() - t0; t0 = now_ms());
     vox_cols = 0;
     for (int i = 0; i < n && mesh_budget > 0; i++) {
         Col *c = order[i];
@@ -241,9 +252,10 @@ static void world_update(int gen_budget, int mesh_budget)
         if (!nb[0] || !nb[1] || !nb[2] || !nb[3] || !nb[0]->done || !nb[1]->done || !nb[2]->done || !nb[3]->done) continue;
         for (int sy = c->hi; sy >= c->lo && mesh_budget > 0; sy--) for (int k = 0; k < 16 && mesh_budget > 0; k++) {
             Sec *s = &c->sec[sy][k];
-            if (s->gen && s->dirty) { sec_build(c, k & 3, k >> 2, sy); mesh_budget--; }
+            if (s->gen && s->dirty) { sec_build(c, k & 3, k >> 2, sy); mesh_budget--; PROF(prof_secs++); }
         }
     }
+    PROF(prof_mesh += now_ms() - t0);
 }
 /* every column near the player generated and meshed? */
 static int world_ready(void)

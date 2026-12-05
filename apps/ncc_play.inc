@@ -284,6 +284,31 @@ static void use_block(void)
     sfx(SD_PLACE, 150);
 }
 
+/* a little house in front of the player, for screenshots and the host test: cubes, slabs, a slope roof, stairs and pillars */
+static void demo_house(void)
+{
+    int ox = (int)floorf(px_ * 4) - 12 + (int)(-sinf(yaw) * 36), oz = (int)floorf(pz_ * 4) - 12 + (int)(-cosf(yaw) * 36), oy = (int)floorf((py_ - WORLD_BOTTOM) * 4);
+    int cells[512][4];
+    int gy = oy;
+    for (int i = 0; i < 24; i++) for (int j = 0; j < 24; j++) { int h = (int)floorf((terrain_h((ox + i) * 0.25f, (oz + j) * 0.25f) - WORLD_BOTTOM) * 4); if (h < gy) gy = h; }
+    gy += 1;
+    for (int part = 0; part < 4; part++) {   /* walls, roof, stairs, pillars */
+        int n = part == 0 ? 4 : 4, shape = part == 0 ? 0 : part == 1 ? 3 : part == 2 ? 4 : 5, count;
+        for (int bx = 0; bx < 6; bx++) for (int bz = 0; bz < 6; bz++) {
+            int wall = part == 0 && (bx == 0 || bx == 5 || bz == 0 || bz == 5) && !(bz == 0 && bx == 2), roof = part == 1 && bx >= 0 && bx < 6 && bz < 6;
+            int stairs = part == 2 && bz == 0 && bx == 2, pillar = part == 3 && (bx == 0 || bx == 5) && bz == 6;
+            if (!(wall || roof || stairs || pillar)) continue;
+            for (int layer = 0; layer < (part == 0 ? 2 : 1); layer++) {
+                int dir = bx < 3 ? 0 : 2;
+                count = compose(shape, n, part == 1 ? dir : 1, cells);
+                int by = gy + (part == 1 ? 2 * 4 : part == 0 ? layer * 4 : 0);
+                if (part == 1 && ((bz == 0 && 0) || 0)) continue;
+                for (int i = 0; i < count; i++) cell_set(ox + bx * 4 + cells[i][0], by + cells[i][1], oz + bz * 4 + cells[i][2], BK(part == 1 ? M_BRICKS : part == 3 ? M_WOOD : part == 2 ? M_COBBLE : (bx + bz) & 1 ? M_PLANKS : M_SANDSTONE, cells[i][3]));
+            }
+        }
+    }
+}
+
 /* ---------------------------------------------------------------- drawing the hand, drops and the target */
 static GLuint sprite_tex[NSPRITE];
 static void sprites_init(void)
@@ -616,7 +641,7 @@ static void world_save(void)
     int fd = open(save_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) { if (write(fd, buf, total) < 0) {} close(fd); }
 #else
-    barnix->write(save_path, buf, total);
+    barnix->write(save_path, (const char *)buf, total);
 #endif
     bxgl_free(buf);
 }
@@ -700,7 +725,7 @@ static double now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, 
 
 int main(int argc, const char *const *argv)
 {
-    int target_w = 800, max_frames = 0, auto_play = 0, bench_from = 60, still = 0, opt_tod = -1, opt_x = 0, opt_z = 0, opt_yaw = 0, opt_pitch = -15, has_pos = 0, opt_up = 3;
+    int target_w = 800, max_frames = 0, auto_play = 0, still = 0, opt_tod = -1, opt_x = 0, opt_z = 0, opt_yaw = 0, opt_pitch = -15, has_pos = 0, opt_up = 3, demo = 0, save_at_end = 0, load_first = 0;
     for (int i = 1; i < argc; i++) {
         if (same(argv[i], "low")) target_w = 560;
         else if (same(argv[i], "mid")) target_w = 800;
@@ -710,6 +735,9 @@ int main(int argc, const char *const *argv)
         else if (same(argv[i], "auto")) auto_play = 1;
         else if (starts(argv[i], "frames=")) max_frames = number(argv[i] + 7);
         else if (same(argv[i], "still")) still = 1;
+        else if (same(argv[i], "demo")) demo = 1;
+        else if (same(argv[i], "save")) save_at_end = 1;
+        else if (same(argv[i], "load")) load_first = 1;
         else if (starts(argv[i], "tod=")) opt_tod = number(argv[i] + 4);
         else if (starts(argv[i], "x=")) { opt_x = signed_number(argv[i] + 2); has_pos = 1; }
         else if (starts(argv[i], "z=")) { opt_z = signed_number(argv[i] + 2); has_pos = 1; }
@@ -739,17 +767,21 @@ int main(int argc, const char *const *argv)
 #endif
     noise_init(1337);
     if (auto_play) {
-        state = PLAY; new_game(1337);
+        state = PLAY;
+        if (load_first && world_load()) { for (int i = 0; i < NCOLP; i++) if (colpool[i].used) col_free(&colpool[i]); }
+        else new_game(1337);
         if (has_pos) { px_ = opt_x + 0.5f; pz_ = opt_z + 0.5f; py_ = terrain_h(px_, pz_) + opt_up; }
         if (opt_tod >= 0) tod = opt_tod / 100.0f;
         yaw = opt_yaw * PI_F / 180; pitch = opt_pitch * PI_F / 180;
         load_area();
+        if (demo) { demo_house(); for (int i = 0; i < 20; i++) world_update(10, 400); }
     }
     unsigned int last = bgx_millis();
     int frame = 0, fps = 0, fps_frames = 0, stuck_frames = 0;
     float stuck_x = 0, stuck_z = 0;
     unsigned int fps_start = last;
 #ifdef BREACH_HOST
+    const int bench_from = 60;
     double bench_t0 = 0, t_upd = 0, t_draw = 0, t_hud = 0;
 #endif
     for (;;) {
@@ -758,6 +790,7 @@ int main(int argc, const char *const *argv)
         last = now;
         if (dt > 0.25f) dt = 0.25f;
         if (dt < 0.0005f) dt = 0.0005f;
+        if (auto_play) dt = 1.0f / 30;   /* the same walk on every machine */
         memset(key_hit, 0, sizeof(key_hit));
         BgxEvent e;
         while (bgx_poll(&e)) if (e.type == BGX_PRESS && !e.repeat) key_hit[e.code] = 1;
@@ -801,7 +834,8 @@ int main(int argc, const char *const *argv)
                 tod += dt / 600.0f; if (tod >= 1) tod -= 1;
                 if (auto_play && !still) {   /* walk and look around; jump, and turn away from walls; now and then dig and build */
                     key_down[BGX_KEY_W] = 1;
-                    if ((frame / 70) % 3 == 2) key_down[BGX_KEY_SPACE] = 1;
+                    if ((frame / 70) % 3 == 2 || in_water) key_down[BGX_KEY_SPACE] = 1;
+                    if (in_water && frame % 45 == 0) yaw += 2.2f;
                     yaw += dt * 0.12f * ((frame / 150) % 2 ? -1 : 1);
                     if (frame % 60 == 0) { float dx = px_ - stuck_x, dz = pz_ - stuck_z; stuck_frames = dx * dx + dz * dz < 1.0f ? stuck_frames + 1 : 0; stuck_x = px_; stuck_z = pz_; if (stuck_frames > 1) { yaw += 1.6f; stuck_frames = 0; } }
                 }
@@ -869,16 +903,18 @@ int main(int argc, const char *const *argv)
         bxgl_swap();
         frame++;
 #ifdef BREACH_HOST
-        if (frame == bench_from) { bench_t0 = now_ms(); t_upd = t_draw = t_hud = 0; }
+        if (frame == bench_from) { bench_t0 = now_ms(); t_upd = t_draw = t_hud = 0; prof_gen = prof_mesh = 0; prof_secs = prof_rows = 0; }
 #endif
         if (max_frames && frame >= max_frames) break;
     }
-    if (state == PLAY && !auto_play) world_save();
+    if (state == PLAY && (!auto_play || save_at_end)) world_save();
 #ifdef BREACH_HOST
     {
         double ms = now_ms() - bench_t0;
         int n = frame - bench_from;
         char t[300];
+        msg(t, sizeof(t), "ncc: gen %d us/frame, mesh %d us/frame, sections meshed %d, rows %d\n", (int)(prof_gen * 1000 / n), (int)(prof_mesh * 1000 / n), prof_secs, prof_rows);
+        if (write(2, t, strlen(t)) < 0) {}
         if (n > 0) {
             msg(t, sizeof(t), "ncc: %dx%d frames %d avg %d us (%d fps); update %d draw %d hud %d us; cols %d secs %d tiles %d edits %d\n", view_w, view_h, n, (int)(ms * 1000 / n), (int)(n * 1000.0 / ms),
                 (int)(t_upd * 1000 / n), (int)(t_draw * 1000 / n), (int)(t_hud * 1000 / n), col_count, stat_secs, stat_tiles, edit_count);

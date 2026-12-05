@@ -303,6 +303,16 @@ static void sec_build(Col *c, int sxi, int szi, int sy)
 {
     Sec *s = &c->sec[sy][szi * 4 + sxi];
     s->dirty = 0;
+    if (!s->cells) {   /* a uniform section among equal ones has no faces */
+        static const int o[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        int trivial = 1;
+        for (int k = 0; k < 6 && trivial; k++) {
+            const blk *nc; blk nu;
+            sec_ref(c->cx * 4 + sxi + o[k][0], sy + o[k][1], c->cz * 4 + szi + o[k][2], &nc, &nu);
+            if (nc || nu != s->uni) trivial = 0;
+        }
+        if (trivial) { gl_drop_lists(s); return; }
+    }
     mcol = c; mx0 = sxi * 16; mz0 = szi * 16; my0 = sy * 16;
     fill_pad(c->cx * 4 + sxi, sy, c->cz * 4 + szi);
     nq = nt = 0;

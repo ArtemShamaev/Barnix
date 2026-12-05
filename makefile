@@ -102,7 +102,7 @@ rebuild:
 APP_FP = -march=pentium4 -mfpmath=sse -mincoming-stack-boundary=2
 APP_CFLAGS = -m32 $(APP_FP) -O2 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -U_FORTIFY_SOURCE -Wall -Wextra $(INCLUDES) -Iapps -Ibarnixiolib
 LINUX_COMMANDS = echo pwd cat ls touch write append cp true false uname sleep
-COMMANDS = beep play df diskinfo devices clear rm mkdir cd rmdir stat mv panic sync mount format unmount help init macro bnm get git brm chmod su sudo whoami useradd theme snake pong fdisk paint execute bcc barnocraft gouse gldemo glrunner breachline skyforge barnocraft3 bscities generals spacegun timecheck java nova bsracing vexillum
+COMMANDS = beep play df diskinfo devices clear rm mkdir cd rmdir stat mv panic sync mount format unmount help init macro bnm get git brm chmod su sudo whoami useradd theme snake pong fdisk paint execute bcc barnocraft gouse gldemo glrunner breachline skyforge barnocraft3 nocubecraft bscities generals spacegun timecheck java nova bsracing vexillum
 APPS = apps/hello.elf apps/fileio.elf apps/theme.elf apps/snake.elf apps/asciiart.elf apps/excuse.elf apps/fortune.elf apps/pong.elf $(addprefix apps/bin/,$(sort $(COMMANDS) $(LINUX_COMMANDS)))
 
 apps: $(APPS)
@@ -203,6 +203,12 @@ BARNOCRAFT3_SOURCES = apps/barnocraft3.c apps/bc3_play.inc apps/bc3_data.inc app
 apps/bin/barnocraft3: $(BARNOCRAFT3_SOURCES) $(BXGL_DEPS) $(APP_GFX_DEPS)
 	mkdir -p apps/bin
 	$(CC) $(APP_CFLAGS) -O3 -DBXGL_NO_SMALL_ARENA -DBARNIX_IN_TREE -IBDK/include -IBDK/runtime -nostdlib -static -no-pie -Wl,--build-id=none -Wl,--gc-sections -Wl,-T,apps/app.ld -ffunction-sections -fdata-sections apps/start.c apps/runtime.c kernel/text.c BDK/runtime/gfx.c BDK/runtime/sound.c $(BXGL_RUNTIME) apps/barnocraft3.c -lgcc -o $@
+	python3 scripts/mark_barnix_elf.py $@
+
+NOCUBECRAFT_SOURCES = apps/nocubecraft.c apps/ncc_data.inc apps/ncc_world.inc apps/ncc_mesh.inc apps/ncc_play.inc apps/ncc_atlas.bin
+apps/bin/nocubecraft: $(NOCUBECRAFT_SOURCES) $(BXGL_DEPS) $(APP_GFX_DEPS)
+	mkdir -p apps/bin
+	$(CC) $(APP_CFLAGS) -O3 -DBXGL_NO_SMALL_ARENA -DBARNIX_IN_TREE -IBDK/include -IBDK/runtime -nostdlib -static -no-pie -Wl,--build-id=none -Wl,--gc-sections -Wl,-T,apps/app.ld -ffunction-sections -fdata-sections apps/start.c apps/runtime.c kernel/text.c BDK/runtime/gfx.c BDK/runtime/sound.c $(BXGL_RUNTIME) apps/nocubecraft.c -lgcc -o $@
 	python3 scripts/mark_barnix_elf.py $@
 
 BSCITIES_SOURCES = apps/bscities.c apps/bsc_defs.inc apps/bsc_sim.inc apps/bsc_draw.inc
@@ -1185,6 +1191,15 @@ test-generals:
 test-bscities:
 	sh tests/bscities_host.sh /tmp/barnix-bsc-test
 	/tmp/barnix-bsc-test auto frames=60 2>&1 | tail -1 | grep -q 'bscities: day'
+
+.PHONY: test-nocubecraft
+test-nocubecraft:
+	sh tests/nocubecraft_host.sh /tmp/barnix-ncc-test
+	rm -f /tmp/barnix-ncc-test.sav
+	NCC_SAVE=/tmp/barnix-ncc-test.sav /tmp/barnix-ncc-test auto demo save frames=150 2>&1 | tail -1 | grep -q 'health 20'
+	NCC_SAVE=/tmp/barnix-ncc-test.sav /tmp/barnix-ncc-test auto load frames=20 2>&1 | tail -1 | grep -q 'edits [1-9]'
+	rm -f /tmp/barnix-ncc-test.sav
+	@echo "NoCubeCraft host test OK"
 
 .PHONY: test-barnocraft3
 test-barnocraft3:
