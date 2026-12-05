@@ -848,6 +848,17 @@ QEMU with four cores. WASD, Space, mouse, LMB mine or hit, RMB place or use, 1-9
 F3 frame rate. Not ported yet: the console, six world slots, creative mode, music, skins and third-person view.
 `make test-barnocraft3` runs it on the host and `python3 tests/barnocraft3_test.py` in QEMU.
 
+`nocubecraft` is NoCubeCraft, a port of the Rust/Bevy sandbox to the BDK OpenGL: an endless world streamed from a seed in 16 m
+columns of 25 cm cells that hold a cube, slab, top slab, slope or corner (the shapes of the original). Terrain is NoCubeCraft's own
+height map with plains, forest, taiga, snow, desert, savanna and swamp biomes, mountains, lakes, caves, coal, iron and diamond
+ore, trees and bedrock. Near the player the shaped blocks are meshed with merged faces, ambient occlusion and smoothed ground
+shading; farther out smooth height-field tiles of growing size take over, so hills do not look like cubes. Walking, sprinting
+(Ctrl), sneaking (Shift, no falling off ledges), swimming, slopes and steps up to 55 cm; digging and building at 1 m, 50 cm and
+25 cm (R) in six shapes (F); dropped items, hotbar, inventory, 2x2 and 3x3 crafting with the wood, stone, iron and diamond
+tools, a furnace, hearts, hunger, day and night with clouds, saving to `~/.nocubecraft.sav` (only the changed sections are
+saved). `nocubecraft [low|mid|high] [far|near]`; F3 shows the frame rate and position. Not ported yet: mobs, the Nether and the
+End, villages and structures, torches, multiplayer, music. `make test-nocubecraft` runs it on the host.
+
 `bscities` is BS: Cities, a port of the Godot city builder to the BDK OpenGL: a 120x120 map with hills, a river and trees; streets, avenues,
 highways and bridges; seven zone types painted within 3 tiles of a road; buildings on lots of 1x1 to 3x3 tiles that grow to level 3;
 power and water carried along the road network from plants and pumps; fire, police, health, garbage, education and park coverage;
