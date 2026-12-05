@@ -57,8 +57,6 @@ static int mined_item(int m, int pick)
     default: return m;
     }
 }
-static int smelt_of(int id) { return id == M_IRON ? IT_INGOT : id == M_COBBLE ? M_STONE : 0; }
-static float fuel_of(int id) { return id == IT_COAL ? 8 : id == M_WOOD || id == M_PLANKS || id == M_CTABLE ? 1.5f : id == IT_STICK ? 0.5f : 0; }
 
 /* recipes: width, height, pattern (row-major, stride 3), result, count */
 typedef struct { unsigned char w, h, pat[9], out, n; } Recipe;

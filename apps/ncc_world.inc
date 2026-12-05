@@ -400,11 +400,6 @@ static Edit *edit_add(int sx, int sy, int sz, blk *cells)
     edit_hash[i] = ++edit_count;
     return e;
 }
-static void top_scan(Col *c, const blk *cells, blk uni, int sy)
-{
-    for (int z = 0; z < 4; z++) (void)z;
-    (void)c; (void)cells; (void)uni; (void)sy;
-}
 static int blocks_sky(blk b) { int m = BMAT(b); return m != M_AIR && m != M_WATER && m != M_LEAVES; }
 /* raises the sky-blocking heights of the column cells a generated section covers */
 static void col_top_from(Col *c, int sxi, int szi, int sy, const blk *cells, blk uni)

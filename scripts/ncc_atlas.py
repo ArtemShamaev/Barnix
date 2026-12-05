@@ -96,7 +96,7 @@ def bedrock():
 
 
 # ---- tiles (the order is the TX_* enum in ncc_data.inc)
-grass = load('grass', gain=1.05)
+grass = load('grass', (0.9, 1.1, 0.72), 1.3)
 dirt = load('dirt')
 stone = load('stone', gain=1.15)
 sand = load('sand', gain=1.05)
