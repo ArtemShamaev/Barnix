@@ -402,7 +402,7 @@ build/%.o: %.S
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-build/system_sound.o: drivers/sound/system_sounds.h
+build/system_sound.o build/k64/drivers/sound/system_sound.o build/k64e/drivers/sound/system_sound.o: drivers/sound/system_sounds.h
 build/bssh_runner.o: userland/bssh-run.elf
 build/linux_probe.o: userland/linux-probe.elf
 
