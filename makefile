@@ -621,6 +621,10 @@ userland/signal-probe.elf: userland/signal-probe.c userland/start.S userland/sys
 test-preempt: barnix.iso userland/preempt-probe.elf userland/signal-probe.elf
 	python3 tests/preempt_test.py
 
+.PHONY: test-preempt64
+test-preempt64: barnix64-disk.iso userland/preempt-probe.elf userland/signal-probe.elf
+	BARNIX_TEST_64=1 python3 tests/preempt_test.py
+
 userland/pipe-probe.elf: userland/pipe-probe.c userland/start.S userland/syscall.h include/uapi/unistd.h makefile
 	$(CC) $(USER_CFLAGS) -nostdlib -static -no-pie -Wl,--build-id=none -Wl,-Ttext-segment=0x0a000000 userland/start.S $< -o $@
 

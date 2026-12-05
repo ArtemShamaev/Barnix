@@ -5,9 +5,9 @@ import time
 
 
 def run(disk, directory, commands, live_only=False, command_timeout=10, extra_disks=(), extra_args=(),
-        halts=False, memory='256M'):
+        halts=False, memory='256M', iso='barnix.iso', qemu='qemu-system-i386'):
     """halts: the last command stops the machine (a panic); returns its screen."""
-    args = ['qemu-system-i386', '-m', memory, '-boot', 'd', '-drive', 'file=barnix.iso,media=cdrom,if=ide,index=3',
+    args = [qemu, '-m', memory, '-boot', 'd', '-drive', f'file={iso},media=cdrom,if=ide,index=3',
             '-display', 'none', '-serial', 'none', '-monitor', 'stdio', '-no-reboot']
     if disk is not None:
         args += ['-drive', f'file={disk},format=raw,if=ide']

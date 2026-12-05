@@ -102,7 +102,6 @@ static int f_read_run(unsigned int lba, void *data, unsigned int sectors)
     return 0;
 }
 static void f_forget_files(void) { memset(f_open, 0, sizeof(f_open)); }
-static void f_forget(void) { f_forget_files(); f_cur_index = ~0U; }
 /* A file changed: update (new_first != 0) or drop the handles that point at it. */
 static void f_open_update(unsigned int old_first, unsigned int new_first, unsigned int new_size)
 {

@@ -15,6 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from qemu_host import performance_options
 
+def ovmf_path(name):
+    candidates = (Path('/usr/share/edk2/x64') / f'OVMF_{name}.4m.fd',
+                  Path('/usr/share/OVMF') / f'OVMF_{name}_4M.fd')
+    return next((path for path in candidates if path.is_file()), candidates[0])
+
 # SETUP64=1: the 64-bit installer (make setup64 -> barnix64-setup.iso) and the 64-bit installed kernels
 X64 = os.environ.get('SETUP64') == '1'
 
@@ -34,8 +39,8 @@ class Guest:
         args += performance_options()
         if efi:
             variables = directory / 'OVMF_VARS.fd'
-            shutil.copyfile('/usr/share/edk2/x64/OVMF_VARS.4m.fd', variables)
-            args += ['-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd',
+            shutil.copyfile(ovmf_path('VARS'), variables)
+            args += ['-drive', f'if=pflash,format=raw,readonly=on,file={ovmf_path("CODE")}',
                      '-drive', f'if=pflash,format=raw,file={variables}']
         if setup:
             iso = ROOT / ('barnix-setup-gcc.iso' if gcc else 'barnix64-setup.iso' if X64 else 'barnix-setup.iso')

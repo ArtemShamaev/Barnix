@@ -8,8 +8,16 @@ import sys
 import tempfile
 import time
 
-OVMF = pathlib.Path('/usr/share/edk2/x64/OVMF_CODE.4m.fd')
-OVMF_VARS = pathlib.Path('/usr/share/edk2/x64/OVMF_VARS.4m.fd')
+def ovmf_path(name):
+    candidates = (
+        pathlib.Path('/usr/share/edk2/x64') / f'OVMF_{name}.4m.fd',
+        pathlib.Path('/usr/share/OVMF') / f'OVMF_{name}_4M.fd',
+    )
+    return next((path for path in candidates if path.is_file()), candidates[0])
+
+
+OVMF = ovmf_path('CODE')
+OVMF_VARS = ovmf_path('VARS')
 KEYS = {' ': 'spc', '/': 'slash', '.': 'dot', '-': 'minus', '=': 'equal', '\n': 'ret', '(': 'shift-9', ')': 'shift-0',
         '"': 'shift-apostrophe', "'": 'apostrophe', '*': 'shift-8', '+': 'shift-equal', ':': 'shift-semicolon',
         ',': 'comma', '_': 'shift-minus', '>': 'shift-dot', '<': 'shift-comma', '|': 'shift-backslash', '&': 'shift-7',
@@ -126,8 +134,14 @@ def run(iso, firmware, memory):
 
 
 def main():
-    iso = sys.argv[1] if len(sys.argv) > 1 else 'barnix64-main.iso'
-    for firmware, memory in (('bios', '1G'), ('efi', '1G'), ('bios', '6G'), ('efi', '6G')):
+    quick = '--ci' in sys.argv[1:]
+    images = [arg for arg in sys.argv[1:] if arg != '--ci']
+    iso = images[0] if images else 'barnix64-main.iso'
+    if len(images) > 1:
+        raise SystemExit('usage: x86_64_shell_test.py [--ci] [iso]')
+    cases = (('bios', '1G'), ('efi', '1G')) if quick else (
+        ('bios', '1G'), ('efi', '1G'), ('bios', '6G'), ('efi', '6G'))
+    for firmware, memory in cases:
         run(iso, firmware, memory)
     print('PASS: x86_64 shell')
 

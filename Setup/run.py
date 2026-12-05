@@ -16,6 +16,12 @@ from qemu_host import host_options  # noqa: E402
 import virtual_wifi  # noqa: E402
 
 
+def ovmf_path(name):
+    candidates = (Path('/usr/share/edk2/x64') / f'OVMF_{name}.4m.fd',
+                  Path('/usr/share/OVMF') / f'OVMF_{name}_4M.fd')
+    return next((path for path in candidates if path.is_file()), candidates[0])
+
+
 def installed(disk, efi):
     """True when the disk has a boot signature and (for UEFI) an EFI System Partition."""
     try:
@@ -41,8 +47,8 @@ def main():
                         help='controller used for destination images')
     parser.add_argument('--firmware', choices=['legacy', 'efi'], default='legacy',
                         help='select the Legacy BIOS or x64 UEFI installer')
-    parser.add_argument('--ovmf-code', type=Path, default=Path('/usr/share/edk2/x64/OVMF_CODE.4m.fd'))
-    parser.add_argument('--ovmf-vars', type=Path, default=Path('/usr/share/edk2/x64/OVMF_VARS.4m.fd'))
+    parser.add_argument('--ovmf-code', type=Path, default=ovmf_path('CODE'))
+    parser.add_argument('--ovmf-vars', type=Path, default=ovmf_path('VARS'))
     args = parser.parse_args()
     efi = args.firmware == 'efi'
     if args.transport is None:

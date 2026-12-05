@@ -286,17 +286,17 @@ image with `scripts/install_apps.py`.
 
 ## Remaining work for Bash
 
-Timer preemption, general signal delivery, job control and TTY/termios remain
-incomplete. A CPU-bound process cannot be preempted. `clone` covers the
+Timer preemption, signal delivery and basic TTY/termios are implemented;
+`make test-preempt` exercises a CPU-bound process, signals and Ctrl+C. Job
+control is still incomplete. `clone` covers the
 process-creation form used by glibc `posix_spawn`, not general Linux threading.
 TLS and FPU/SSE context are supported for static glibc, but the user window
 still has limited memory protection semantics. `execve` accepts supported
 static ELF only: scripts with shebangs, dynamic interpreters and set-ID
 execution are absent.
-Longer pipelines, descriptor redirections, here-documents, command lists and
-shell expansions are not implemented in Bssh. Terminal reads still block in
-the kernel; pipeline sources should use files/input redirection when input is needed.
-Named FIFOs, `poll/select`, asynchronous pipe I/O and pipe resizing are absent.
+Here-documents, command lists and shell expansions are not implemented in
+Bssh. The Linux ABI supports `poll` and `select` for its implemented file
+types, but named FIFOs and pipe resizing are absent.
 
 Ext2 currently limits files to 1 GiB and the volume to 5 GiB. File descriptions
 store absolute paths rather than inode references; rename/unlink semantics,
