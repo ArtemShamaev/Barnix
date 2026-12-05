@@ -56,6 +56,7 @@ PROGRAMS = {
     'breachline': ('games', 'Breachline: a tactical 5v5 3D shooter', 'Breachline: тактический 3D-шутер 5 на 5'),
     'skyforge': ('games', 'Skyforge: a flight simulator over an archipelago', 'Skyforge: авиасимулятор над архипелагом'),
     'barnocraft3': ('games', 'Barnocraft 3D: a voxel sandbox with crafting, mobs and day and night', 'Barnocraft 3D: воксельная песочница с крафтом, мобами и сменой дня и ночи'),
+    'nocubecraft': ('games', 'NoCubeCraft: a sandbox of 25 cm shaped blocks with smooth far hills, biomes, caves and crafting', 'NoCubeCraft: песочница из блоков 25 см разных форм, гладкие дали, биомы, пещеры и крафт'),
     'bscities': ('games', 'BS: Cities, a city builder with terrain, roads, zones, services and an economy', 'BS: Cities, градостроительный симулятор: рельеф, дороги, зоны, службы и экономика'),
     'generals': ('games', 'Generals, a real-time strategy game: three armies, bases, harvesting, power, tanks and aircraft, general powers and superweapons', 'Generals, стратегия в реальном времени: три армии, базы, добыча, энергия, танки и авиация, способности генерала и супероружие'),
     'spacegun': ('games', 'Silence of Cassiopeia, a space horror shooter: chapter I flight through an asteroid field, chapter II the dark station', 'Тишина Кассиопеи, космический хоррор-шутер: глава I - полёт через поле астероидов, глава II - тёмная станция'),
