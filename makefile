@@ -102,7 +102,11 @@ rebuild:
 APP_FP = -march=pentium4 -mfpmath=sse -mincoming-stack-boundary=2
 APP_CFLAGS = -m32 $(APP_FP) -O2 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -U_FORTIFY_SOURCE -Wall -Wextra $(INCLUDES) -Iapps -Ibarnixiolib
 LINUX_COMMANDS = echo pwd cat ls touch write append cp true false uname sleep
-COMMANDS = beep play df diskinfo devices clear rm mkdir cd rmdir stat mv panic sync mount format unmount help init macro bnm get git brm chmod su sudo whoami useradd theme snake pong fdisk paint execute bcc barnocraft gouse gldemo glrunner breachline skyforge barnocraft3 nocubecraft bscities generals spacegun timecheck java nova bsracing vexillum
+# bsracing and vexillum are built from Godot projects outside this repository (see GODOT_PROJECTS below);
+# a checkout without them (CI) simply builds without those two games.
+GODOT_PROJECTS ?= $(HOME)
+EXTERNAL_GAMES = $(if $(wildcard $(GODOT_PROJECTS)/BS_Rasing/assets),bsracing) $(if $(wildcard $(GODOT_PROJECTS)/Vexillum_Sands_of_Egypt/scripts),vexillum)
+COMMANDS = beep play df diskinfo devices clear rm mkdir cd rmdir stat mv panic sync mount format unmount help init macro bnm get git brm chmod su sudo whoami useradd theme snake pong fdisk paint execute bcc barnocraft gouse gldemo glrunner breachline skyforge barnocraft3 nocubecraft bscities generals spacegun timecheck java nova $(EXTERNAL_GAMES)
 APPS = apps/hello.elf apps/fileio.elf apps/theme.elf apps/snake.elf apps/asciiart.elf apps/excuse.elf apps/fortune.elf apps/pong.elf $(addprefix apps/bin/,$(sort $(COMMANDS) $(LINUX_COMMANDS)))
 
 apps: $(APPS)
@@ -722,7 +726,7 @@ setup: setup-build
 SETUP_ISOS = barnix-setup.iso
 setup-build: $(SETUP_ISOS)
 $(SETUP_ISOS) &: kernel.elf kernel-efi.elf live-ext2.img $(NOVA_EXAMPLES) Setup/kernel.elf Setup/kernel-efi.elf Setup/build.py Setup/packages.py Setup/profiles.json scripts/install_apps.py scripts/install_nova.py scripts/add_elf.py $(wildcard Setup/extra-apps Setup/extra-apps/*.elf)
-	python3 Setup/packages.py --gcc-image live-ext2-gcc.img
+	python3 Setup/packages.py $(if $(wildcard live-ext2-gcc.img),--gcc-image live-ext2-gcc.img)
 	python3 Setup/build.py
 run-setup: setup-build
 	python3 Setup/run.py --firmware $(FIRMWARE)
@@ -1112,7 +1116,7 @@ Setup/kernel64-efi.elf: $(filter-out build/k64e/kernel/arch/x86_64/kmain.o,$(K64
 -include build/k64s/kmain.d build/k64s/wizard.d build/k64se/kmain.d build/k64se/wizard.d
 .PHONY: setup64 run-setup64
 setup64: kernel64-main.elf kernel64-main-efi.elf Setup/kernel64.elf Setup/kernel64-efi.elf live-ext2.img $(NOVA_EXAMPLES) Setup/build.py Setup/packages.py Setup/profiles.json
-	python3 Setup/packages.py --gcc-image live-ext2-gcc.img
+	python3 Setup/packages.py $(if $(wildcard live-ext2-gcc.img),--gcc-image live-ext2-gcc.img)
 	BARNIX_KERNELS=64 python3 Setup/build.py
 run-setup64: setup64
 	python3 Setup/run.py --iso barnix64-setup.iso --firmware $(FIRMWARE)
@@ -1226,7 +1230,6 @@ tools/bwine/bwine: tools/bwine/bwine.c drivers/video/font.c kernel/text.c includ
 bwine: tools/bwine/bwine
 
 # Games exported from Godot projects by bgodot (the projects live in $(GODOT_PROJECTS), default ~).
-GODOT_PROJECTS ?= $(HOME)
 BSRACING_SOURCES = apps/bsracing.c apps/bsr_sim.inc apps/bsr_main.inc apps/bsr_city.inc apps/bsr_career.inc apps/bpak.inc
 build/bsracing.bpk: tools/pack_bsracing.py tools/bpaklib.py $(wildcard $(GODOT_PROJECTS)/BS_Rasing/assets/*/*)
 	python3 tools/pack_bsracing.py $(GODOT_PROJECTS)/BS_Rasing/assets $@

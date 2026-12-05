@@ -76,14 +76,20 @@ def efi_partition(directory, scheme):
     if scheme not in ('msdos', 'gpt'):
         raise ValueError(scheme)
     config = directory / f'efi-{scheme}-early.cfg'
-    config.write_text("regexp --set=1:bootdisk '^\\(([^,]+),' \"$cmdpath\"\n"
-                      f'set root=($bootdisk,{scheme}2)\n'
-                      f'set prefix=($bootdisk,{scheme}2)/boot/grub\n'
+    # GRUB 2.12 (Ubuntu 24.04) leaves $cmdpath empty when the firmware's boot device does not match a disk
+    # it knows; then find the root filesystem by its grub.cfg instead.
+    config.write_text('if [ -n "$cmdpath" ]; then\n'
+                      "  regexp --set=1:bootdisk '^\\(([^,]+),' \"$cmdpath\"\n"
+                      f'  set root=($bootdisk,{scheme}2)\n'
+                      'else\n'
+                      '  search --no-floppy --file --set=root /boot/grub/grub.cfg\n'
+                      'fi\n'
+                      'set prefix=($root)/boot/grub\n'
                       'configfile $prefix/grub.cfg\n')
     executable = directory / f'BOOTX64-{scheme}.EFI'
     run('grub-mkimage', '-O', 'x86_64-efi', '--compression=none', '-o', executable,
         '-p', '/EFI/BOOT', '-c', config, 'part_msdos', 'part_gpt', 'fat', 'ext2',
-        'normal', 'configfile', 'regexp', 'multiboot', 'probe', 'test', 'efi_gop',
+        'normal', 'configfile', 'regexp', 'search', 'search_fs_file', 'multiboot', 'probe', 'test', 'efi_gop',
         'video', 'video_bochs', 'video_cirrus', 'echo', 'reboot')
     if (scheme + '2').encode() not in executable.read_bytes():
         raise ValueError('EFI image must expose the partition slot')

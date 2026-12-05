@@ -245,6 +245,12 @@ static void save_current(LinuxTrapFrame *frame)
     if (fs_getcwd(task->cwd, sizeof(task->cwd)) < 0) panic("cannot save task cwd");
 }
 static SignalSet deliverable(const Task *task) { return task->pending & ~task->blocked; }
+/* Index of the lowest set bit (set must be nonzero). Two 32-bit halves: 64-bit __builtin_ctzll calls libgcc's __ctzdi2 on i386 with GCC 13. */
+static unsigned int lowest_signal(SignalSet set)
+{
+    unsigned int low = (unsigned int)set;
+    return low ? (unsigned int)__builtin_ctz(low) : 32u + (unsigned int)__builtin_ctz((unsigned int)(set >> 32));
+}
 /* Children of a process that ended (whole process: all its threads gone). */
 static int process_alive(int tgid)
 {
@@ -331,7 +337,7 @@ static int finish_wait(Task *task, unsigned int slot)
     switch (task->kind) {
     case WAIT_EVENT:
         if (interrupted) {
-            unsigned int sig = (unsigned int)__builtin_ctzll(deliverable(task));
+            unsigned int sig = lowest_signal(deliverable(task));
             if (task->restart && (handlers[task->handlers][sig].flags & SA_RESTART)) return 1;   /* runs again */
             task->frame.eip += 2;   /* past int 0x80 */
             task->frame.eax = (unsigned int)-4;
@@ -634,7 +640,7 @@ void linux_task_return(LinuxTrapFrame *frame)
         Task *task = &tasks[current];
         SignalSet ready = deliverable(task);
         if (!ready) return;
-        unsigned int sig = (unsigned int)__builtin_ctzll(ready) + 1;
+        unsigned int sig = lowest_signal(ready) + 1;
         task->pending &= ~(1ULL << (sig - 1));
         unsigned int handler = handlers[task->handlers][sig].handler;
         deliver(frame, task, sig);
