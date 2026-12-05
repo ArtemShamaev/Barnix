@@ -12,6 +12,7 @@
 | XZ Embedded (распаковка `.xz` в `brm`) | `apps/xz/` | 0BSD, `COPYING` рядом |
 | three.js (пример для браузера) | `apps/gouse/examples/` | MIT, `THREE-LICENSE.txt` |
 | Звуки Kenney (Impact, Interface, Digital Audio, Sci-Fi Sounds) | `sounds/` | CC0, см. `sounds/LICENSE.txt` |
+| Текстуры NoCubeCraft (уменьшенные текстуры ambientCG, https://ambientcg.com) | `apps/ncc_atlas.bin`, собран `scripts/ncc_atlas.py` | CC0 |
 | Корневые сертификаты Mozilla (открытые ключи) | `certs/roots.bin`, собран `scripts/make_roots.py` | MPL 2.0 |
 | Драйвер Wi-Fi Intel, написан по Linux iwlwifi (Intel) | `drivers/net/wifi_iwl.c` | GPL-2.0 OR BSD-3-Clause, Barnix берёт BSD-3-Clause |
 | Драйвер и таблицы Realtek RTL8821CE, по Linux rtw88 (Realtek) | `drivers/net/wifi_rtw8821ce.*`, `drivers/net/rtw8821c_tables.c`, `scripts/rtw8821c_tables.py` | GPL-2.0 OR BSD-3-Clause, Barnix берёт BSD-3-Clause |
