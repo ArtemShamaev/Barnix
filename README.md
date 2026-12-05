@@ -2,8 +2,8 @@
 
 ![Логотип Barnix](apps/gouse/barnix-logo.png)
 
-Barnix — самодельная операционная система для x86 со своим ядром. Сейчас она
-32-битная; ядро переносится на x86_64 (ветка `x86_64`, см. ниже).
+Barnix — самодельная операционная система для x86 со своим ядром. Релиз
+64-битный (ядро x86_64), а программы остаются 32-битными, как в WoW64 (см. ниже).
 Она загружается с CD/USB (Legacy BIOS и UEFI), работает с дисками ext4/ext2 и флешками FAT32,
 поддерживает USB, сеть и Wi-Fi, запускает собственные программы и статические
 Linux-программы i386. У неё есть оконная среда Happy Gouse с браузером, играми
@@ -12,6 +12,35 @@ Linux-программы i386. У неё есть оконная среда Happ
 ![Рабочий стол Happy Gouse](docs/images/happy-gouse.png)
 
 **Хотите просто поставить Barnix на компьютер?** Читайте [установка и первый запуск](docs/INSTALL.md).
+
+## Скачать
+
+Готовые образы лежат на странице [Releases](https://github.com/ArtemShamaev/Barnix/releases)
+(рядом файл `SHA256SUMS` для проверки: `sha256sum -c SHA256SUMS`):
+
+- `barnix64-setup.iso` — **установщик**: ставит Barnix на диск (BIOS и UEFI). Берите его, если хотите систему на компьютере.
+- `barnix64-main.iso` — **живая система**: загружается с флешки или диска без установки, чтобы попробовать.
+
+Запись на флешку (все данные на ней сотрутся):
+
+```sh
+# Linux: вместо sdX укажите флешку целиком (проверьте через lsblk)
+sudo dd if=barnix64-setup.iso of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+В Windows откройте образ в [Rufus](https://rufus.ie) (режим «DD-образ») или
+[balenaEtcher](https://etcher.balena.io) и запишите на флешку.
+
+Запуск в QEMU без записи на флешку:
+
+```sh
+qemu-system-x86_64 -m 2048M -cdrom barnix64-main.iso
+# установка на виртуальный диск
+qemu-img create -f qcow2 disk.qcow2 20G
+qemu-system-x86_64 -m 2048M -cdrom barnix64-setup.iso -hda disk.qcow2
+```
+
+Для UEFI в QEMU добавьте прошивку OVMF (`-bios /usr/share/ovmf/OVMF.fd`).
 
 ## Возможности
 
@@ -65,7 +94,7 @@ make run-cd       # запустить только с CD, без диска
 
 ## Перенос на x86_64
 
-Релиз будет 64-битным: ядро в long mode, а программы остаются 32-битными
+Релиз 64-битный: ядро в long mode, а программы остаются 32-битными
 (как WoW64 в Windows). Готово: загрузка в long mode под BIOS и UEFI,
 GDT/TSS/IDT, выделение памяти по всему ОЗУ (до 128 ГиБ, прямое отображение)
 и **основное ядро в 64 бита** (`make kernel64-main.elf barnix64-main.iso`):
@@ -143,6 +172,12 @@ make check-all   # плюс загрузка Barnix в QEMU без окна (н�
 - [Разметка дисков](docs/PARTITIONING.md)
 - [USB](docs/USB.md)
 - [Установщик](Setup/README.md) · [BDK](BDK/README.md)
+
+## Лицензия
+
+Код Barnix — MIT, см. [LICENSE](LICENSE). Сторонние части (QuickJS, musl, прошивки
+Wi-Fi, шрифты, звуки и др.) перечислены в [THIRD_PARTY.md](THIRD_PARTY.md),
+история версий — в [CHANGELOG.md](CHANGELOG.md).
 
 ## Публикация изменений
 

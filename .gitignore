@@ -97,3 +97,7 @@ wifi-debug.log
 /barnix64-*.iso
 /kernel64-main*.elf
 /Setup/kernel64*.elf
+
+# Local leftovers: Windows make, programs added by `make add_elf`
+/make-3.81.exe
+/Setup/extra-apps/
