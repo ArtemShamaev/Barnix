@@ -324,6 +324,18 @@ static void demo_house(void)
     }
 }
 
+/* a shaft dug into the ground in front of the player, to look at the underground */
+static void demo_tunnel(void)
+{
+    int gx = (int)floorf(px_ * 4), gz = (int)floorf(pz_ * 4), gy = (int)floorf((py_ - WORLD_BOTTOM) * 4) - 2;
+    float fx = -sinf(yaw), fz = -cosf(yaw);
+    for (int t = 0; t < 70; t++) for (int w = -6; w <= 6; w++) for (int h = 0; h < 12; h++) {
+        int x = gx + (int)(fx * t) - (int)(fz * w * 0.5f) , z = gz + (int)(fz * t) + (int)(fx * w * 0.5f), y = gy - t / 3 + h;
+        cell_set(x, y, z, 0);
+    }
+    px_ += fx * 9; pz_ += fz * 9; py_ = WORLD_BOTTOM + (gy - 3 + 2) * 0.25f;
+}
+
 /* ---------------------------------------------------------------- drawing the hand, drops and the target */
 static GLuint sprite_tex[NSPRITE];
 static void sprites_init(void)
@@ -763,12 +775,13 @@ int main(int argc, const char *const *argv)
         else if (starts(argv[i], "frames=")) max_frames = number(argv[i] + 7);
         else if (same(argv[i], "still")) still = 1;
         else if (same(argv[i], "demo")) demo = 1;
+        else if (same(argv[i], "tunnel")) demo = 2;
         else if (same(argv[i], "save")) save_at_end = 1;
         else if (same(argv[i], "load")) load_first = 1;
         else if (starts(argv[i], "tod=")) opt_tod = number(argv[i] + 4);
         else if (starts(argv[i], "x=")) { opt_x = signed_number(argv[i] + 2); has_pos = 1; }
         else if (starts(argv[i], "z=")) { opt_z = signed_number(argv[i] + 2); has_pos = 1; }
-        else if (starts(argv[i], "up=")) opt_up = number(argv[i] + 3);
+        else if (starts(argv[i], "up=")) opt_up = signed_number(argv[i] + 3);
         else if (starts(argv[i], "yaw=")) opt_yaw = signed_number(argv[i] + 4);
         else if (starts(argv[i], "pitch=")) opt_pitch = signed_number(argv[i] + 6);
         else return fail("nocubecraft [low|mid|high] [far|near]");
@@ -788,7 +801,7 @@ int main(int argc, const char *const *argv)
     glViewport(0, 0, view_w, view_h);
     mouse_px = view_w / 2; mouse_py = view_h / 2;
 #ifndef BREACH_HOST
-    has_save = barnix->size(save_path) > (int)sizeof(SaveHead);
+    has_save = barnix->size(save_path) >= (int)sizeof(SaveHead);
 #else
     { int fd = save_path[0] ? open(save_path, O_RDONLY) : -1; has_save = fd >= 0; if (fd >= 0) close(fd); }
 #endif
@@ -801,7 +814,9 @@ int main(int argc, const char *const *argv)
         if (opt_tod >= 0) tod = opt_tod / 100.0f;
         yaw = opt_yaw * PI_F / 180; pitch = opt_pitch * PI_F / 180;
         load_area();
-        if (demo) { demo_house(); for (int i = 0; i < 20; i++) world_update(10, 400); }
+        if (demo == 2) demo_tunnel();
+        if (demo == 1) demo_house();
+        if (demo) { for (int i = 0; i < 20; i++) world_update(10, 400); }
     }
     unsigned int last = bgx_millis();
     int frame = 0, fps = 0, fps_frames = 0, stuck_frames = 0;
