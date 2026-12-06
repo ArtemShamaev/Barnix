@@ -3,10 +3,12 @@
 #include "barnix.h"
 #include "linux_memory.h"
 #include "linux_limits.h"
+#include "timer.h"
 
 /* Polling drivers with identity-mapped DMA below 4 GiB. All transfers are
  * synchronous; IRQ/MSI, IOMMU and controller hotplug are not required. */
-#define WAIT_LIMIT 10000000U
+#define INIT_MS 2000U     /* resets and state changes */
+#define IO_MS 30000U      /* a transfer or cache flush; timed in real time, never by spin counts */
 #define CONTROLLERS 8
 #define QDEPTH 16
 static inline unsigned char in8(unsigned short p) { unsigned char v; __asm__ volatile("inb %1,%0":"=a"(v):"Nd"(p)); return v; }
@@ -251,11 +253,13 @@ unsigned int storage_pci_mmio_bar(unsigned int pci, unsigned int bar)
     }
     return value & ~15U;
 }
-static int wait_bits(unsigned int base, unsigned int off, unsigned int mask, unsigned int expected)
+static int wait_ms(unsigned int base, unsigned int off, unsigned int mask, unsigned int expected, unsigned int ms)
 {
-    for (unsigned int i = 0; i < WAIT_LIMIT; i++) if ((mmread(base, off) & mask) == expected) return 0;
+    TimerWait w; timer_wait_start(&w, ms);
+    do if ((mmread(base, off) & mask) == expected) return 0; while (!timer_wait_over(&w));
     return -1;
 }
+#define wait_bits(base, off, mask, expected) wait_ms(base, off, mask, expected, INIT_MS)
 static unsigned int le32(const unsigned char *p)
 { return p[0] | ((unsigned int)p[1] << 8) | ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24); }
 static uint64_t le64(const unsigned char *p) { return le32(p) | ((uint64_t)le32(p + 4) << 32); }
@@ -280,7 +284,7 @@ static unsigned char ahci_tables[PCI_STORAGE_MAX][256] __attribute__((aligned(12
 static int ahci_command(Device *d, unsigned char command, unsigned int lba, unsigned int count, void *buffer, unsigned int bytes, int write)
 {
     unsigned int port = d->port, index = d - devices;
-    if (!d->ready || (mmread(port, 0x28) & 15) != 3 || wait_bits(port, 0x20, 0x88, 0)) return -1;
+    if (!d->ready || (mmread(port, 0x28) & 15) != 3 || wait_ms(port, 0x20, 0x88, 0, IO_MS)) return -1;
     unsigned int *header = (unsigned int *)ahci_lists[index];
     unsigned char *table = ahci_tables[index];
     memset(header, 0, 32); memset(table, 0, 256);
@@ -295,10 +299,11 @@ static int ahci_command(Device *d, unsigned char command, unsigned int lba, unsi
     }
     mmwrite(port, 0x10, 0xffffffffU); mmwrite(port, 0x30, 0xffffffffU);
     barrier(); mmwrite(port, 0x38, 1);
-    for (unsigned int i = 0; i < WAIT_LIMIT; i++) {
+    TimerWait w; timer_wait_start(&w, IO_MS);
+    do {
         if (mmread(port, 0x10) & (1U << 30)) return -1;
         if (!(mmread(port, 0x38) & 1)) { barrier(); return mmread(port, 0x20) & 1 ? -1 : 0; }
-    }
+    } while (!timer_wait_over(&w));
     mmwrite(port, 0x18, mmread(port, 0x18) & ~1U); d->ready = 0; return -1;
 }
 static void ahci_init(unsigned int pci)
@@ -358,14 +363,15 @@ static int nvme_command(Nvme *n, int queue, unsigned int *cmd)
     n->tail[queue] = (n->tail[queue] + 1) % QDEPTH;
     barrier(); mmwrite(n->base, 0x1000 + queue * 2 * n->stride, n->tail[queue]);
     volatile unsigned int *entry = n->queues[queue].cq[n->head[queue]];
-    for (unsigned int i = 0; i < WAIT_LIMIT; i++) {
+    TimerWait w; timer_wait_start(&w, queue ? IO_MS : INIT_MS);
+    do {
         if (((entry[3] >> 16) & 1) != n->phase[queue]) continue;
         barrier(); unsigned int status = entry[3];
         n->head[queue] = (n->head[queue] + 1) % QDEPTH;
         if (!n->head[queue]) n->phase[queue] ^= 1;
         mmwrite(n->base, 0x1000 + (queue * 2 + 1) * n->stride, n->head[queue]);
         return (status & 65535) == cid && !(status >> 17) ? 0 : -1;
-    }
+    } while (!timer_wait_over(&w));
     mmwrite(n->base, 0x14, 0); wait_bits(n->base, 0x1c, 1, 0);
     for (int i = 0; i < device_count; i++) if (devices[i].kind == NVME && devices[i].controller == (int)(n - nvme)) devices[i].ready = 0;
     return -1;
@@ -439,10 +445,11 @@ static int virtio_request(Device *d, unsigned int lba, void *buffer, unsigned in
     available[2 + v->available % v->size] = 0;
     barrier(); available[1] = ++v->available; barrier();
     if (v->modern) *(volatile unsigned short *)(uintptr_t)v->notify = 0; else out16(v->io + 16, 0);
-    for (unsigned int i = 0; i < WAIT_LIMIT; i++) {
+    TimerWait w; timer_wait_start(&w, IO_MS);
+    do {
         if (used[1] == v->used) continue;
         barrier(); v->used = used[1]; return v->status == 0 ? 0 : -1;
-    }
+    } while (!timer_wait_over(&w));
     vstatus(v, 0); d->ready = 0; return -1;
 }
 static void virtio_init(unsigned int pci)

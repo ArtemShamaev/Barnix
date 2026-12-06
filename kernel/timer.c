@@ -70,6 +70,18 @@ static void tsc_wait(unsigned int cycles)
     while (tsc_low() - start < cycles) __asm__ volatile("pause");
 }
 
+static inline unsigned long long tsc64(void) { unsigned int lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); return ((unsigned long long)hi << 32) | lo; }
+void timer_wait_start(TimerWait *w, unsigned int ms)
+{
+    w->per_ms = timer_tsc_per_ms(); w->spins = 0;
+    w->end = w->per_ms ? tsc64() + (unsigned long long)w->per_ms * ms : (unsigned long long)ms * 20000;
+}
+int timer_wait_over(TimerWait *w)
+{
+    if (w->per_ms) return (long long)(tsc64() - w->end) >= 0;
+    return ++w->spins >= w->end;
+}
+
 void timer_delay_ms(unsigned int ms)
 {
     unsigned int per_ms = timer_tsc_per_ms();

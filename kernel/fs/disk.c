@@ -9,6 +9,7 @@
 #include "storage_pci.h"
 #include "smp.h"
 #include "audio.h"
+#include "timer.h"
 
 #define ATA_DATA (ata_base + 0)
 #define ATA_SECCOUNT (ata_base + 2)
@@ -102,26 +103,27 @@ static void io_wait(void)
     outb(0x80, 0);
 }
 
-static int ata_wait_not_busy(void)
+/* Waits are in real time: a short one to probe a drive, a long one for a
+ * transfer or cache flush, which a slow host (emulated disk, fsync) takes seconds for. */
+#define ATA_PROBE_MS 2000U
+#define ATA_IO_MS 30000U
+static int ata_wait_not_busy(unsigned int ms)
 {
-    for (int i = 0; i < 1000000; i++)
-        if ((inb(ATA_STATUS) & ATA_SR_BSY) == 0)
-            return 0;
-
+    TimerWait w; timer_wait_start(&w, ms);
+    do if ((inb(ATA_STATUS) & ATA_SR_BSY) == 0) return 0; while (!timer_wait_over(&w));
     return -1;
 }
 
-static int ata_wait_drq(void)
+static int ata_wait_drq(unsigned int ms)
 {
-    for (int i = 0; i < 1000000; i++)
-    {
+    TimerWait w; timer_wait_start(&w, ms);
+    do {
         unsigned char status = inb(ATA_STATUS);
         if (status & ATA_SR_ERR)
             return -1;
         if ((status & ATA_SR_BSY) == 0 && (status & ATA_SR_DRQ))
             return 0;
-    }
-
+    } while (!timer_wait_over(&w));
     return -1;
 }
 
@@ -129,7 +131,8 @@ static int ata_select_drive(void)
 {
     outb(ATA_DRIVE, 0xE0 | ata_slave);
     io_wait();
-    return ata_wait_not_busy();
+    if (inb(ATA_STATUS) == 0xFF) return -1;   /* floating bus: no controller, don't wait out BSY */
+    return ata_wait_not_busy(ATA_PROBE_MS);
 }
 
 /* CD/DVD drives (ATAPI) answer with a packet signature: Barnix leaves them
@@ -158,7 +161,7 @@ static int ata_identify(void)
     if (inb(ATA_STATUS) == 0)
         return -1;
 
-    if (ata_wait_drq() != 0)
+    if (ata_wait_drq(ATA_PROBE_MS) != 0)
     {
         if (ata_is_packet()) ata_packet[ata_unit] = 1;
         return -1;
@@ -184,7 +187,7 @@ static int ata_identify(void)
     if (multiple > 1) {
         outb(ATA_SECCOUNT, multiple);
         outb(ATA_COMMAND, 0xC6);
-        if (ata_wait_not_busy() == 0 && !(inb(ATA_STATUS) & 0x21)) ata_multiple[ata_unit] = multiple;
+        if (ata_wait_not_busy(ATA_PROBE_MS) == 0 && !(inb(ATA_STATUS) & 0x21)) ata_multiple[ata_unit] = multiple;
     }
 
     return 0;
@@ -208,7 +211,7 @@ static int ata_prepare_lba(unsigned int lba, unsigned int count)
     if (!ata_lba48[ata_unit] && lba >= (1U << 28))
         return -1;
 
-    if (ata_wait_not_busy() != 0)
+    if (ata_wait_not_busy(ATA_IO_MS) != 0)
         return -1;
 
     outb(ATA_DRIVE, 0xE0 | ata_slave | (ata_lba48[ata_unit] ? 0 : ((lba >> 24) & 0x0F)));
@@ -276,14 +279,15 @@ static int ata_dma_transfer(unsigned int lba, void *buffer, unsigned int count, 
     outb(ATA_COMMAND, write ? (ata_lba48[ata_unit] ? 0x35 : 0xCA) : (ata_lba48[ata_unit] ? 0x25 : 0xC8));
     outb(bm, inb(bm) | 0x01);
     int result = -1;
-    for (unsigned int i = 0; i < 50000000U; i++) {
+    TimerWait w; timer_wait_start(&w, ATA_IO_MS);
+    do {
         unsigned char status = inb(bm + 2);
         if (status & 0x02) break;
         if (!(status & 0x01) || (status & 0x04)) {
-            result = ata_wait_not_busy() || (inb(ATA_STATUS) & 0x21) ? -1 : 0;
+            result = ata_wait_not_busy(ATA_IO_MS) || (inb(ATA_STATUS) & 0x21) ? -1 : 0;
             break;
         }
-    }
+    } while (!timer_wait_over(&w));
     outb(bm, 0);
     outb(bm + 2, inb(bm + 2) | 0x06);
     if (!result && !write) memcpy(buffer, ata_dma_buffer, bytes);
@@ -317,7 +321,7 @@ static int ata_read(unsigned int lba, void *buffer, unsigned int count)
     unsigned char *bytes = buffer;
     for (unsigned int done = 0; done < count;) {
         unsigned int n = count - done < block ? count - done : block;
-        if (ata_wait_drq() != 0)
+        if (ata_wait_drq(ATA_IO_MS) != 0)
             return -1;
         ata_read_words(bytes, n);
         done += n; bytes += n * 512;
@@ -342,13 +346,13 @@ static int ata_write(unsigned int lba, const void *buffer, unsigned int count)
     const unsigned char *bytes = buffer;
     for (unsigned int done = 0; done < count;) {
         unsigned int n = count - done < block ? count - done : block;
-        if (ata_wait_drq() != 0)
+        if (ata_wait_drq(ATA_IO_MS) != 0)
             return -1;
         ata_write_words(bytes, n);
         done += n; bytes += n * 512;
     }
 
-    if (ata_wait_not_busy() != 0)
+    if (ata_wait_not_busy(ATA_IO_MS) != 0)
         return -1;
     return (inb(ATA_STATUS) & 0x21) ? -1 : 0;
 }
@@ -585,7 +589,7 @@ int disk_flush(void)
     {
         if (ata_select_drive()) return -1;
         outb(ATA_COMMAND, ata_lba48[ata_unit] ? 0xea : ATA_CMD_FLUSH);
-        if (ata_wait_not_busy() || (inb(ATA_STATUS) & 0x21)) return -1;
+        if (ata_wait_not_busy(ATA_IO_MS) || (inb(ATA_STATUS) & 0x21)) return -1;
     }
     return 0;
 }
