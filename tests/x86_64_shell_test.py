@@ -25,12 +25,12 @@ KEYS = {' ': 'spc', '/': 'slash', '.': 'dot', '-': 'minus', '=': 'equal', '\n': 
 
 
 class Guest:
-    def __init__(self, directory, iso, memory='1G', firmware='bios', disk=None):
+    def __init__(self, directory, iso, memory='1G', firmware='bios', disk=None, no_reboot=True):
         self.directory = directory
         self.debug = directory / 'debug.log'
         args = [os.environ.get('QEMU', 'qemu-system-x86_64'), '-m', memory, *os.environ.get('GUEST_QEMU', '').split(), '-cdrom', str(iso), '-display', 'none',
                 '-serial', f'file:{directory / "serial.log"}', '-debugcon', f'file:{self.debug}',
-                '-monitor', 'stdio', '-no-reboot']
+                '-monitor', 'stdio', *(['-no-reboot'] if no_reboot else [])]
         if disk:
             args += ['-drive', f'file={disk},format=raw,if=ide']
         if firmware == 'efi':

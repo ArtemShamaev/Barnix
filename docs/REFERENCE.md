@@ -304,6 +304,9 @@ and [GCC link options](https://gcc.gnu.org/onlinedocs/gcc/Link-Options.html).
 | `mount device /mountpoint` | Mount an ext2 device at `/` or an existing directory |
 | `unmount` | Flush and unmount the current filesystem |
 | `sync` | Confirm that the filesystem remains mounted; operations are synchronous |
+| `poweroff` | Save the filesystem and turn the computer off through ACPI (`\_S5_`); any user |
+| `reboot` | Save the filesystem and restart: ACPI reset register, port 0xCF9, keyboard controller |
+| `acpi` | List ACPI tables (signature, address, length) and the FADT power fields |
 | `./file.elf args` | Run a Barnix ELF32 application |
 | `help`, `clear`, `echo text`, `panic`, `init` | Help, screen, output, halt test, and reload `/etc/sys-lang.cfg` |
 | `macro file` | Full-screen UTF-8 text editor |

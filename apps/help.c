@@ -48,6 +48,9 @@ int main(int argc, const char *const *argv)
     line(15, barnix->translate("mount dev dir - mount a device at a directory"));
     line(15, barnix->translate("unmount [dir] - flush and unmount filesystem"));
     line(15, barnix->translate("sync        - save filesystem to disk"));
+    line(15, barnix->translate("poweroff    - sync disks and turn the computer off"));
+    line(15, barnix->translate("reboot      - restart the computer"));
+    line(15, barnix->translate("acpi        - list ACPI tables and power settings"));
     line(15, barnix->translate("./f args    - run a Barnix ELF32 program"));
     line(15, barnix->translate("echo text   - print text"));
     line(15, barnix->translate("panic       - crash system"));

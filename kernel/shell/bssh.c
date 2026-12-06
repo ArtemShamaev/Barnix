@@ -13,6 +13,7 @@
 #include "permissions.h"
 #include "settings.h"
 #include "system_sound.h"
+#include "acpi.h"
 
 _Static_assert(SHELL_STAGES_MAX + 1 <= LINUX_TASK_LIMIT, "pipeline runner needs a parent task slot");
 static char cmd[MAX_CMD];
@@ -128,6 +129,14 @@ static void execute(int argc, const char *const *argv)
             session_depth--;permissions_restore(sessions[session_depth].user);
             fs_cd(sessions[session_depth].cwd);input_history_clear();clear();settings_load();
         } else {session_depth=0;input_history_clear();clear();permissions_restore("root");do_login();}
+        return;
+    }
+    if (!strcmp(argv[0], "acpi")) { acpi_report(); return; }
+    if (!strcmp(argv[0], "reboot")) { println(WHITE, tr("Restarting...")); acpi_reboot(); return; }
+    if (!strcmp(argv[0], "poweroff")) {
+        println(WHITE, tr("Powering off..."));
+        int error = acpi_poweroff();
+        println(RED, error == -3 ? tr("The machine did not power off") : error == -2 ? tr("No sleep state S5 in the ACPI tables") : tr("ACPI is not available on this machine"));
         return;
     }
     if (!strcmp(argv[0], "sounds")) {

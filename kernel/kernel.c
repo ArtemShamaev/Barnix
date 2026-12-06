@@ -9,6 +9,7 @@
 #include "console_video.h"
 #include "video_rgb.h"
 #include "memory.h"
+#include "acpi.h"
 #include "smp.h"
 #include "irq.h"
 #include "audio.h"
@@ -185,7 +186,7 @@ void kernel_main(unsigned int magic, const MultibootInfo *info)
 {
     fault_init();   /* from here on a CPU exception shows a panic, not a reboot */
     irq_pic_init();
-    if (magic == MULTIBOOT_BOOT_MAGIC) memory_init(info);
+    if (magic == MULTIBOOT_BOOT_MAGIC) { memory_init(info); acpi_init(info); }
     linux_state_init();   /* the Linux ABI tables, before other kernel blocks */
     if (memory_available() >= (128U << 20)) elf_linux_prepare();   /* Barnix commands from fish; little RAM: at first use */
 #ifdef BARNIX_EFI

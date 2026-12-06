@@ -62,6 +62,7 @@ OBJS = $(addprefix build/,$(addsuffix .o,\
 	video_rgb \
 	memory \
 	smp \
+	acpi \
 	smp_entry \
 	fault \
 	fault_entry \
@@ -812,6 +813,14 @@ test-brm-kernel: barnix64-disk.iso kernel64-main.elf kernel64-main-efi.elf live-
 test-x86_64-faults: barnix64-disk.iso tests/fault_probe.elf live-ext2.img
 	python3 tests/x86_64_fault_test.py
 
+# ACPI tables, power-off and restart on BIOS and OVMF, machines pc and q35 (headless QEMU)
+.PHONY: test-acpi test-acpi32 test-acpi64
+test-acpi: test-acpi64 test-acpi32
+test-acpi32: barnix.iso live-ext2.img
+	python3 tests/acpi_test.py 32
+test-acpi64: barnix64-main.iso barnix64-disk.iso live-ext2.img
+	python3 tests/acpi_test.py 64
+
 .PHONY: test-rtw8821ce-emulator
 # Wi-Fi bring-up: talks to `bnm debug` on a Barnix machine on this network
 # (turn a VPN off first); answers go into wifi-debug.log. CMD="r32 608; ping"
@@ -1035,7 +1044,7 @@ barnix64.iso: kernel64.elf
 	grub-mkrescue -o $@ build/iso64 -- -volid BARNIX64 2>/dev/null
 
 # Stage 2: the main kernel sources linked 64-bit (identity-mapped, programs come in stage 3)
-K64_SRCS = kernel/barnix.c kernel/memory.c kernel/text.c kernel/lang.c kernel/settings.c kernel/rtc.c kernel/timer.c \
+K64_SRCS = kernel/barnix.c kernel/memory.c kernel/acpi.c kernel/text.c kernel/lang.c kernel/settings.c kernel/rtc.c kernel/timer.c \
 	kernel/fs/fs.c kernel/fs/disk.c \
 	kernel/shell/bssh.c kernel/shell/shell_parse.c drivers/input/keyboard.c drivers/input/mouse.c drivers/storage/storage_pci.c \
 	drivers/usb/usb_storage.c drivers/usb/usb_hid.c drivers/usb/usb_xhci.c drivers/usb/usb_legacy.c \

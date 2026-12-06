@@ -61,6 +61,8 @@ qemu-system-x86_64 -m 2048M -cdrom barnix64-setup.iso -hda disk.qcow2
   калькулятор), Barnix Execute, Barnocraft, Java-машина с OpenGL, язык Nova,
   GCC и Python внутри системы.
 - **Пользователи и права**: вход с паролем, `su`/`sudo`, права на файлы.
+- **Питание**: ACPI — команды `poweroff` (сохраняет диски и выключает компьютер),
+  `reboot` и `acpi` (список таблиц) в BIOS и UEFI.
 
 ## Быстрый старт (Linux)
 

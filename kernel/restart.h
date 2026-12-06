@@ -7,6 +7,12 @@ static inline unsigned char restart_inb(unsigned short port)
 { unsigned char v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(port)); return v; }
 static inline void restart_outb(unsigned short port, unsigned char v)
 { __asm__ volatile("outb %0, %1" :: "a"(v), "Nd"(port)); }
+static inline void restart_keyboard_pulse(void)
+{
+    for (unsigned int i = 0; i < 100000 && (restart_inb(0x64) & 2); i++) {}
+    restart_outb(0x64, 0xfe);   /* pulse the reset line */
+    for (;;) __asm__ volatile("cli; hlt");
+}
 static inline void panic_restart_on_key(void)
 {
     __asm__ volatile("cli");
@@ -19,8 +25,6 @@ static inline void panic_restart_on_key(void)
         }
         __asm__ volatile("pause");
     }
-    for (unsigned int i = 0; i < 100000 && (restart_inb(0x64) & 2); i++) {}
-    restart_outb(0x64, 0xfe);   /* pulse the reset line */
-    for (;;) __asm__ volatile("cli; hlt");
+    restart_keyboard_pulse();
 }
 #endif

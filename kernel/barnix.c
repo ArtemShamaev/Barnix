@@ -590,7 +590,7 @@ void input(char *buffer, int max_length, const char *prompt) {
                     "mkdir","cd","rmdir","stat","cp","mv","write","append","cat",
                     "echo","panic","sync","mount","format","unmount","help","init","macro",
                     "bnm","get","git","brm","true","false","linux",
-                    "su","sudo","chmod","useradd","whoami","theme","snake","pong","paint","fdisk"
+                    "su","sudo","chmod","useradd","whoami","theme","snake","pong","paint","fdisk","acpi","poweroff","reboot"
                 };
                 int match = -1, matches = 0;
                 for (unsigned int i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
